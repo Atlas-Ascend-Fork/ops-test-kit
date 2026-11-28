@@ -162,29 +162,19 @@ class Phase1ParamBuilder:
             else:
                 npu_ptr = self._dvc.get_device_mem_addr(acl_tensor)
                 if isinstance(tensor, numpy.ndarray):
-                    # 回退到 numpy base storage 以取整块字节数。隐含假设：flat
-                    # 张量的 numpy 元素至多一层 view（np_storages 本体或其直接
-                    # view——生成链路 _convert_np_to_numpy_view / npu_preprocess
-                    # 物化副本不会产生嵌套 view），故 numpy→numpy 只回退一层即
-                    # break；torch base（__array_interface__）转 numpy 后链即终止。
-                    # 若未来出现多层 view，此处 byte_size 会按中间层计算（少读
-                    # HBM），需改为沿 base 走到底。
-                    np_storage = tensor
-                    while np_storage.base is not None:
-                        if isinstance(np_storage.base, numpy.ndarray):
-                            np_storage = np_storage.base
-                            break
-                        if hasattr(np_storage.base, "__array_interface__"):
-                            np_storage = numpy.asarray(np_storage.base)
-                            break
-                        np_storage = np_storage.base
-                    # en_dtypes numpy storage is 1 byte/elem (unpacked view), but the
-                    # aclTensor device storage for 4-bit dtypes is packed 2 values/byte.
+                    # Read the storage used to create the aclTensor, including for sliced outputs.
+                    dynamic_tensors = getattr(self._ctx, "_aclnn_dynamic_tensors", {}) or {}
+                    allocated_tensor = dynamic_tensors.get(flat_idx, tensor)
+                    if flat_idx in self._ctx.dyn_input_slot_indexes:
+                        storage_shape = allocated_tensor.shape
+                    else:
+                        storage_shape = self._ctx.flat_storage_shape(flat_idx)
+                    numel = math.prod(storage_shape) if storage_shape is not None else allocated_tensor.size
                     csv_dtype = get(self._ctx.flat_tensor_dtypes, flat_idx)
                     if csv_dtype and is_4bit_dtype(str(csv_dtype)):
-                        byte_size = int(math.ceil(np_storage.size / 2))
+                        byte_size = int(math.ceil(numel / 2))
                     else:
-                        byte_size = int(math.ceil(np_storage.size * get_dtype_width(np_storage.dtype)))
+                        byte_size = int(math.ceil(numel * get_dtype_width(allocated_tensor.dtype)))
                 else:
                     byte_size = tensor.storage().nbytes()
                 output_byte_arrays.append(self._dvc.get_data_from_hbm(npu_ptr, byte_size))
