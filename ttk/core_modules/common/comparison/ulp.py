@@ -12,7 +12,9 @@
 口径：以【声明的输出 dtype】为刻度（ruler），三方各自 RNE 折叠到该档
 （Promote 抬档的 golden / 异 dtype 的 XPU 同折；NPU 输出恒等），位模式经
 单调整调键求整数距离 |Δkey|——即两值间隔的可表示值个数（经典 ULP 距离，
-fold_to_output_dtype 同款折叠先例）。ULP 是观测指标，不参与 pass/fail 判定。
+fold_to_output_dtype 同款折叠先例）。同名异型的外来承载（TF 2.6 vendored
+bf16 vs ml_dtypes）位编码相同、无注册 cast，按位 view 归位而非 astype。
+ULP 是观测指标，不参与 pass/fail 判定。
 
 消费面（两个，均纯 Python 字面量进出，CSV eval 往返约束）：
 - worker 侧：cross_check.compare_impl 调 scan_ulp_triplet，产物挂
@@ -126,6 +128,15 @@ def _ruler_np_dtype(dtype_name: str):
         return None
 
 
+def _view_compatible_carrier(src, dst) -> bool:
+    """同名等宽同字节序但不相等的外来承载判定：两个独立注册的
+    bfloat16 位编码相同而无注册 cast，astype 必抛 TypeError，只能 view
+    换标签——插件 golden / XPU 三方数据不经 to_numpy，此处再兜一道。
+    字节序不同（'>' vs '='）不算等价：view 会按本端误读大端位流，
+    仍走 astype。"""
+    return src != dst and src.name == dst.name and src.itemsize == dst.itemsize and src.byteorder == dst.byteorder
+
+
 class UlpPairScan:
     """单对（如 npu_cpu）的分块 ULP 统计：块间 running max。
 
@@ -175,7 +186,10 @@ def scan_ulp_triplet(t, g, b, output_dtype, golden_is_third_party: bool = False)
             for role, arr in sources.items():
                 blk = arr[s : s + CHUNK_SIZE]
                 if blk.dtype != ruler.np_dtype:
-                    blk = blk.astype(ruler.np_dtype)  # RNE 折叠（golden Promote / 异 dtype XPU）
+                    if _view_compatible_carrier(blk.dtype, ruler.np_dtype):
+                        blk = blk.view(ruler.np_dtype)  # 外来承载换标签（astype 无 cast 可走）
+                    else:
+                        blk = blk.astype(ruler.np_dtype)  # RNE 折叠（golden Promote / 异 dtype XPU）
                 if not blk.flags.c_contiguous:
                     blk = np.ascontiguousarray(blk)
                 fins[role] = np.isfinite(blk)

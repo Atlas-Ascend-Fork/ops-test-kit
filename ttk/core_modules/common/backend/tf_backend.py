@@ -68,7 +68,14 @@ class TfBackend(Backend):
     def to_numpy(self, tensor, safe: bool = False):
         if tensor is None:
             return None
-        return tensor.numpy()
+        arr = tensor.numpy()
+        if not isinstance(arr, np.ndarray):
+            return arr  # 0-D 标量 / string 输出的 bytes：无归一语义
+        # TF 2.6 自带 bf16 与 ml_dtypes 同名异型、无注册 cast，流出比较器
+        # astype 必抛 TypeError——出口归一，镜像 from_numpy 的入口
+        from ttk.utilities.dtypes import normalize_from_tf_dtype
+
+        return normalize_from_tf_dtype(arr)
 
     def has_device(self) -> bool:
         return self.tf_device_type != "cpu"

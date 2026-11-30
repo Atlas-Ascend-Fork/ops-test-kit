@@ -170,3 +170,36 @@ def test_cache_release_layering(monkeypatch):
 
     CpuTfBackend().clear_cache()  # TF 家族：基类 no-op，不抛错
     CpuTfBackend().reset()
+
+
+class _FakeTfTensor:
+    """tf.Tensor 替身（to_numpy 只依赖 .numpy()，免去 TF 导入）。"""
+
+    def __init__(self, value):
+        self._value = value
+
+    def numpy(self):
+        return self._value
+
+
+def test_tf_to_numpy_normalizes_on_egress(monkeypatch):
+    """to_numpy 出口经 normalize_from_tf_dtype；None/标量/bytes 透传不变。"""
+    import numpy as np
+
+    from ttk.utilities import dtypes as dtypes_mod
+
+    backend = CpuTfBackend()
+    assert backend.to_numpy(None) is None
+
+    f32 = np.arange(4, dtype=np.float32)
+    assert backend.to_numpy(_FakeTfTensor(f32)) is f32  # 非 bf16 原样返回
+    payload = b"string-output"
+    assert backend.to_numpy(_FakeTfTensor(payload)) is payload  # bytes 透传
+    scalar = np.float32(5.0)
+    assert backend.to_numpy(_FakeTfTensor(scalar)) is scalar  # 0-D 标量透传
+
+    calls = []
+    real = dtypes_mod.normalize_from_tf_dtype
+    monkeypatch.setattr(dtypes_mod, "normalize_from_tf_dtype", lambda a: (calls.append(a), real(a))[1])
+    assert backend.to_numpy(_FakeTfTensor(f32)) is f32
+    assert calls == [f32], "ndarray 出口必须经 normalize_from_tf_dtype"

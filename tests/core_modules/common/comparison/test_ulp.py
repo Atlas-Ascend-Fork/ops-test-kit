@@ -7,7 +7,9 @@
 # THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
-"""Tests for comparison/ulp.py：单调键 / 分块等价 / 折叠口径 / 特殊值 / XPU golden 标注 / 自定义插件兼容 / cross_check 集成。"""
+"""Tests for comparison/ulp.py：单调键 / 分块等价 / 折叠口径 / 特殊值 / XPU golden 标注 / 外来承载 view 兜底 / 自定义插件兼容 / cross_check 集成。"""
+
+import importlib.util
 
 import numpy as np
 import pytest
@@ -149,6 +151,47 @@ def test_bfloat16_ruler():
     g = bf16_from_hex(0x3F82)
     payload = scan_ulp_triplet(t, g, t.copy(), "bfloat16")
     assert payload["pairs"]["npu_cpu"]["max_ulp"] == 2
+
+
+# ---------------------------------------------------------------------------
+# 外来承载 view 兜底；字节序不同仍走 astype
+# ---------------------------------------------------------------------------
+def test_scan_big_endian_inputs_fold_via_astype():
+    """同名但字节序不同（>f2 vs 本端 f2）不走 view：astype 值保真，端序无关。"""
+    t = fp16_from_hex(0x3C00, 0x3C01)
+    g = fp16_from_hex(0x3C00, 0x3C00)
+    b = fp16_from_hex(0x3C00, 0x3C00)
+    native = scan_ulp_triplet(t, g, b, "float16")
+    swapped = scan_ulp_triplet(t.astype(">f2"), g.astype(">f2"), b.astype(">f2"), "float16")
+    assert swapped["pairs"] == native["pairs"]
+    assert native["pairs"]["npu_cpu"]["max_ulp"] == 1  # 0x3C00 vs 0x3C01
+
+
+def test_scan_tf_vendored_bf16_mixed_dtype():
+    """TF<2.13 vendored bf16 与 ml_dtypes 同名异型、无注册 cast 的场景：
+    三方混合 dtype 直接进 scan 不抛 TypeError（view 兜底生效），且位保真
+    ——已知编码 0x3F80/0x3F81/0x3F82 的三对 ULP 距离仍为 1/2/1。本机
+    TF>=2.13 两者同源、或 torch_npu 与 tf 同进程冲突（find_spec 探测，
+    不实际导入）时跳过；存量 TF 环境回归自动生效。"""
+    pytest.importorskip("ml_dtypes")
+    import ml_dtypes
+
+    if importlib.util.find_spec("torch_npu") is not None:
+        pytest.skip("torch_npu._C + tensorflow C extension conflict → segfault")
+    tf = pytest.importorskip("tensorflow")
+    if tf.bfloat16.as_numpy_dtype == ml_dtypes.bfloat16:
+        pytest.skip("TF>=2.13：tf bf16 与 ml_dtypes 同源，无外来 dtype")
+
+    def bf16_from_hex(dtype, *values):
+        return np.array(values, dtype=np.uint16).view(dtype)
+
+    t = bf16_from_hex(tf.bfloat16.as_numpy_dtype, 0x3F80, 0x3F80)  # TF 家
+    g = bf16_from_hex(ml_dtypes.bfloat16, 0x3F80, 0x3F81)  # TTK 家
+    b = bf16_from_hex(ml_dtypes.bfloat16, 0x3F80, 0x3F82)
+    payload = scan_ulp_triplet(t, g, b, "bfloat16")
+    assert payload["pairs"]["npu_cpu"]["max_ulp"] == 1
+    assert payload["pairs"]["npu_xpu"]["max_ulp"] == 2
+    assert payload["pairs"]["xpu_cpu"]["max_ulp"] == 1
 
 
 def test_unsupported_dtype_placeholder():
