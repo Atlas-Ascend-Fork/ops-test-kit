@@ -289,6 +289,9 @@ class TestCoerceValue:
             (False, "bool", False),
             (2, "int", 2),
             (1.0, "float", 1.0),
+            (2.5, "int", 2.5),
+            (-0.5, "int", -0.5),
+            (1e38, "int", 1e38),
         ],
         ids=[
             "none-passthrough",
@@ -307,6 +310,9 @@ class TestCoerceValue:
             "bool-native-false",
             "int-native",
             "float-native",
+            "float-int-passthrough",
+            "float-int-fractional",
+            "float-int-near-max",
         ],
     )
     def test__coerce_value(self, value, target_type, expected):

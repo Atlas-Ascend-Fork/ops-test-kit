@@ -243,6 +243,9 @@ def _coerce_value(raw, target_type):
     Single types are matched in order: bool / int / float·Number·Scalar / str /
     dtype names / typed arrays ('int[n]') / tuple·list·torch.Size / ``torch.*``
     attribute lookup (Device passes through raw); unmatched types raise ValueError.
+    int targets return float values unchanged: int() would truncate fractions
+    and overflow on near-max magnitudes; an int-only param then raises
+    TypeError at the C boundary, while Scalar/Number params accept the float.
     """
     if "|" in target_type:
         errors = []
@@ -269,7 +272,10 @@ def _coerce_value(raw, target_type):
             return raw.lower() in ("true", "1")
         return bool(raw)
     if target_type in ("int",):
-        if isinstance(raw, int):
+        # int/float 原样透传：float 不做 int() 强转——小数会被截断（-0.5 会变 0），
+        # 近 float 上限的大数会膨胀成超 int64 巨整型（C 层 OverflowError）。
+        # 真 int 参数收到 float 由 C 层 TypeError 报出；Scalar/Number 参数本就接受 float。
+        if isinstance(raw, (int, float)):
             return raw
         # int 目标接受标量序列（与下方 float/Number 分支同款的标量-序列宽容）：
         # 部分算子的"int"参数实为 int-or-int[] 声明，序列值逐位转 int
