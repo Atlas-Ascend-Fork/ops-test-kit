@@ -283,6 +283,33 @@ class TestCheckTensorConfiguration:
         assert not case.is_valid
         assert case.fail_reason == "TENSOR_COUNT_MISMATCH"
 
+    @pytest.mark.parametrize(
+        ("shapes", "missing"),
+        [
+            ((None, (2, 3), (2, 3)), "q"),
+            (((2, 3), None, (2, 3)), "k"),
+            ((None, None, (2, 3)), "q, k"),
+        ],
+    )
+    def test_explicit_none_in_required_tensor_slots_reports_names(self, make_testcase, shapes, missing):
+        self._register_api(
+            "torch.test_required_none",
+            [
+                ParamInfo(name="q", type="Tensor"),
+                ParamInfo(name="k", type="Tensor"),
+                ParamInfo(name="w", type="Tensor"),
+                ParamInfo(name="metadata", type="Tensor", is_optional=True),
+            ],
+        )
+        case = make_testcase(
+            api_name="torch.test_required_none",
+            tensor_view_shapes=shapes,
+            tensor_dtypes=tuple(None if shape is None else "float32" for shape in shapes),
+        )
+        case.validate()
+        assert not case.is_valid
+        assert case.fail_reason == f"TENSOR_COUNT_MISMATCH: required input Tensor(s) {missing} set to None"
+
     def test_optional_out_omitted_and_provided_valid(self, make_testcase):
         self._register_api(
             "torch.test_opt",
@@ -611,6 +638,24 @@ class TestCheckMultiOverload:
         FrameworkApiInfoKeeper().clear_cache()
         _MANUAL_OVERRIDES.clear()
 
+    def test_required_none_with_different_overload_names_keeps_count_diagnostic(self, make_testcase):
+        FrameworkApiInfoKeeper().register(
+            "torch.test_ambiguous_none",
+            [
+                [ParamInfo(name="input", type="Tensor"), ParamInfo(name=name, type="Tensor")]
+                for name in ("query", "key")
+            ],
+            source="test",
+        )
+        case = make_testcase(
+            api_name="torch.test_ambiguous_none",
+            tensor_view_shapes=((2, 3), None),
+            tensor_dtypes=("float32", None),
+        )
+        case.validate()
+        assert not case.is_valid
+        assert case.fail_reason == "TENSOR_COUNT_MISMATCH"
+
     def test_multi_overload_match_matrix(self, make_testcase):
         two_overloads = [
             [ParamInfo(name="input", type="Tensor"), ParamInfo(name="other", type="Tensor")],
@@ -821,6 +866,23 @@ class TestInplaceTensorMethod:
         )
         case.validate()
         assert case.pure_output_indexes == []
+
+    def test_inplace_required_none_reports_parameter_after_self(self, make_testcase):
+        api_name = "torch.Tensor.fake_scatter_"
+        FrameworkApiInfoKeeper().register(
+            api_name,
+            [ParamInfo(name=name, type="Tensor") for name in ("self", "index", "src")],
+            source="test",
+        )
+        case = make_testcase(
+            api_name=api_name,
+            tensor_view_shapes=((2, 3), None),
+            tensor_dtypes=("float32", None),
+        )
+        case.validate()
+        assert case.output_tensor_indexes == (0,)
+        assert not case.is_valid
+        assert case.fail_reason == "TENSOR_COUNT_MISMATCH: required input Tensor(s) index set to None"
 
     def test_non_inplace_not_auto_filled(self, make_testcase):
         FrameworkApiInfoKeeper().register(

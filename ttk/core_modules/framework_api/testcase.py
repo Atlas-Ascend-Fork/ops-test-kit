@@ -731,6 +731,28 @@ class TestcaseE2e(ApiTestcaseBase):
             tensor_pos += 1
         return input_shapes, skip_flags
 
+    def _missing_required_tensor_slots(self, info, out_indices):
+        """Identify explicit None slots in the shared required Tensor prefix."""
+        input_shapes = (shape for i, shape in enumerate(self.tensor_view_shapes) if i not in out_indices)
+        attrs = self.attributes or {}
+        missing = []
+        for shape, *params in zip(input_shapes, *(ov.layout.input_params for ov in info.overloads)):
+            name = params[0].name
+            if any(
+                p.name != name
+                or p.is_optional
+                or p.is_var_positional
+                or not p.is_tensor
+                or p.is_tensor_list
+                or p.is_scalar
+                or p.name in attrs
+                for p in params
+            ):
+                break
+            if shape is None:
+                missing.append(name)
+        return missing
+
     def _check_overload_match(self, info):
         """输入张量声明与重载对账：逐重载匹配，任一命中即通过并查必选属性；
         全失配按三档报错（类型/嵌套不对、超数量上限、低于必选下限）。
@@ -740,8 +762,9 @@ class TestcaseE2e(ApiTestcaseBase):
         标量顶替张量位后合并数量再试 ④ 失配报错（口径取首个重载对位结果）。
         """
         out_indices = set(self.output_tensor_indexes or ())
+        is_inplace = self._is_inplace_tensor_method(self.api_name)
         # ① inplace Tensor 方法：shapes 原样即输入位（self 在第 0 槽）
-        if self._is_inplace_tensor_method(self.api_name):
+        if is_inplace:
             input_shapes = list(self.tensor_view_shapes)
             skip_flags = [shape is None for shape in input_shapes]
             if self._try_match_inputs(input_shapes, skip_flags, info):
@@ -798,8 +821,11 @@ class TestcaseE2e(ApiTestcaseBase):
             # 数量低于必选下限（含 scalar 补偿后的折算）
             self.is_valid = False
             self.fail_reason = "TENSOR_COUNT_MISMATCH"
+            missing = self._missing_required_tensor_slots(info, () if is_inplace else out_indices)
+            if missing:
+                self.fail_reason += f": required input Tensor(s) {', '.join(missing)} set to None"
             logging.error(
-                f"API [{self.api_name}] requires at least {required_min} input tensor "
+                f"{self.fail_reason}. API [{self.api_name}] requires at least {required_min} input tensor "
                 f"parameters (excluding out), but testcase configured {input_count}. "
                 f"(source: {info.source})"
             )
