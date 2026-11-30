@@ -19,6 +19,7 @@ import pytest
 from ttk.core_modules.aclnn.input_generate import InputGenerator
 from ttk.core_modules.aclnn.testcase import TestcaseAclnn
 from ttk.core_modules.common.dump import (
+    DumpConfig,
     ManualDataError,
     dump_manual_dataset,
     load_manual_goldens,
@@ -1568,3 +1569,91 @@ class TestPathwayShortCircuitViaManualCase:
             flat_output_dtypes=("float32",),
         )
         assert load_third_parties(consumer, manual_case) is None  # 回退远端
+
+
+def test_selective_prepare_preserves_inputs_and_replaces_outputs(tmp_path, caplog):
+    case = _kernel_case()
+    case.flat_output_shapes = ((2,), (2,))
+    case.flat_output_dtypes = ("float32", "float32")
+    values = np.array([2, 3], dtype=np.float32)
+    store = ManualDataStore(tmp_path)
+    target = store.write_case(case, "kernel", [values, None], [values, values])
+    store.dump_xpu(case.testcase_name, {"torch": [values, values], "vllm": [values]})
+    before = {path: path.read_bytes() for path in target.iterdir()}
+
+    switches = SimpleNamespace(
+        no_prof=True, manual_data_dirs=[tmp_path], golden_mode="Enable", dump_config=DumpConfig.from_cli("golden,xpu")
+    )
+    switches.dump_config.file_format = "npy"
+    with pytest.raises(ManualDataError, match="format mismatch"):
+        resolve_manual_case(case, "kernel", switches)
+    assert {path: path.read_bytes() for path in target.iterdir()} == before
+    switches.dump_config.file_format = "bin"
+    restored = resolve_manual_case(case, "kernel", switches)
+    np.testing.assert_array_equal(restored.inputs[0], values)
+    writer = manual_data_dump_case(case, switches)
+    dump_manual_dataset(writer, case, "kernel", None, [values * 2, values], switches)
+
+    saved = store.load_case(case, "kernel")
+    np.testing.assert_array_equal(saved.load_goldens()[0], values * 2)
+    # 未声明输出的用例也能从旧文件识别本轮没有返回的槽。
+    with caplog.at_level(logging.WARNING):
+        dump_xpu_slot_files(SimpleNamespace(testcase_name=case.testcase_name), switches, [values * 3], "torch", writer)
+    assert "partial XPU refresh: missing slots [('torch', 1)]" in caplog.text
+    assert len(list(target.glob("xpu_torch_*.bin"))) == 1
+    for path, data in before.items():
+        if path.name.startswith(("input_", "xpu_vllm_")):
+            assert path.read_bytes() == data
+    saved = store.load_case(case, "kernel")
+    np.testing.assert_array_equal(saved.load_goldens()[0], values * 2)
+    np.testing.assert_array_equal(saved.load_xpu(case)[0], values * 3)
+
+    caplog.clear()
+    optional_output = SimpleNamespace(
+        testcase_name=case.testcase_name,
+        flat_output_view_shapes=((2,), None, (1,)),
+        flat_output_dtypes=("int32", "float32", "uint64"),
+        shape_unknown_slot_count=1,
+    )
+    with caplog.at_level(logging.WARNING):
+        dump_xpu_slot_files(optional_output, switches, [values.astype(np.int32), None], "torch", writer)
+    assert not caplog.records
+
+
+@pytest.mark.parametrize(("has_golden", "xpu_state"), [(True, "empty"), (False, "partial"), (False, "placeholder")])
+def test_selective_prepare_skips_missing_role(tmp_path, has_golden, xpu_state, caplog):
+    case = _kernel_case()
+    case.flat_output_shapes = ((2,), (2,), (2,))
+    case.flat_output_dtypes = ("float32",) * 3
+    value = np.array([2, 3], dtype=np.float32)
+    store = ManualDataStore(tmp_path)
+    target = store.write_case(case, "kernel", [value, None], [value] * 3)
+    if xpu_state != "partial":
+        store.dump_xpu(case.testcase_name, {"torch": [value] * 3})
+    old_goldens = {p: p.read_bytes() for p in target.glob("golden_*.bin")}
+    old_xpu = {p: p.read_bytes() for p in target.glob("xpu_torch_*.bin")}
+    switches = SimpleNamespace(
+        no_prof=True, manual_data_dirs=[tmp_path], golden_mode="Enable", dump_config=DumpConfig.from_cli("golden,xpu")
+    )
+    writer = manual_data_dump_case(case, switches)
+    goldens = [None, value * 2] if has_golden else ["GOLDEN_FAILURE"]
+    outputs = {"empty": None, "partial": [None, value * 3], "placeholder": [None, "XPU_FAILURE"]}[xpu_state]
+    with caplog.at_level(logging.WARNING):
+        dump_manual_dataset(writer, case, "kernel", None, goldens, switches)
+        dump_xpu_slot_files(case, switches, outputs, "torch", writer)
+
+    if has_golden:
+        assert "partial Golden refresh: missing slots [('golden', 2)]" in caplog.text
+        assert (target / "golden_0_none.bin").read_bytes() == b""
+        np.testing.assert_array_equal(np.fromfile(next(target.glob("golden_1_*.bin")), np.float32), value * 2)
+        assert len(list(target.glob("golden_*.bin"))) == 2
+    else:
+        assert "no Golden output to refresh; existing Golden files kept" in caplog.text
+        assert {p: p.read_bytes() for p in target.glob("golden_*.bin")} == old_goldens
+    if xpu_state == "partial":
+        assert "partial XPU refresh: missing slots [('torch', 0), ('torch', 2)]" in caplog.text
+        np.testing.assert_array_equal(np.fromfile(next(target.glob("xpu_torch_1_*.bin")), np.float32), value * 3)
+        assert len(list(target.glob("xpu_torch_*.bin"))) == 1
+    else:
+        assert "no XPU output to refresh for torch; their existing XPU files kept" in caplog.text
+        assert {p: p.read_bytes() for p in target.glob("xpu_torch_*.bin")} == old_xpu

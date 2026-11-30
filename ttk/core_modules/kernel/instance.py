@@ -102,13 +102,7 @@ class KernelInstance(InstanceBase):
             )
 
     def detect_device_count(self):
-        """Resolve worker count and persist it on ``switches.device_count``.
-
-        Manual-data prepare has no device execution, but the normal scheduler
-        still needs one logical worker. That mode deliberately sets the stored
-        count to one and avoids querying DSMI hardware.
-        """
-        if self.switches.no_prof and self.switches.manual_data_dirs or self.switches.mode.is_model():
+        if self.switches.mode.is_model():
             self.switches.device_count = 1
         elif self.switches.device_count <= 0:
             if self.switches.compile_only:
@@ -130,12 +124,7 @@ class KernelInstance(InstanceBase):
             try:
                 self.switches.dev_plat = DSMIInterface().get_chip_info(0).get_complete_platform()
             except Exception as e:
-                if (
-                    self.switches.compile_only
-                    or self.switches.validate_only
-                    or self.switches.no_prof
-                    and self.switches.manual_data_dirs
-                ):
+                if self.switches.compile_only or self.switches.validate_only or self.switches.no_prof:
                     raise RuntimeError(
                         "Try to get Ascend platform failed. Please specify it with option like: --plat=Ascend910A"
                     ) from e
@@ -158,7 +147,7 @@ class KernelInstance(InstanceBase):
         self._check_expected_impl_source()
         if (
             not self.switches.compile_only
-            and not (self.switches.no_prof and self.switches.manual_data_dirs)
+            and not self.switches.no_prof
             and getattr(self.switches, "backend", None) != "npusim"
         ):
             self._compile_help_kernels()
@@ -399,8 +388,9 @@ class KernelInstance(InstanceBase):
     # ═══ 设备信息（进度打印）═══
 
     def get_device_info(self, dev_id: int) -> str:
-        if self.switches.no_prof and self.switches.manual_data_dirs:
-            return f"manual-data:{dev_id} {self.switches.dev_plat}"
+        if self.switches.no_prof:
+            label = "manual-data" if self.switches.manual_data_dirs else "CPU"
+            return f"{label}:{dev_id} {self.switches.dev_plat}"
         if not self.switches.mode.is_online_board() or self.switches.compile_only:
             phyid = str(dev_id)
             platform = self.switches.dev_plat

@@ -176,17 +176,24 @@ def test_prepare_accepts_explicit_output_directory(tmp_path):
         (lambda sw: setattr(sw.dump_config, "file_format", "print"), "not restorable"),
         # --golden-mode Disable 关闭 CPU golden 生成，golden 无从落盘
         (lambda sw: setattr(sw, "golden_mode", "Disable"), "CPU golden"),
-        # e2e/aclnn --no-prof 必须开 input 落盘门
-        (lambda sw: setattr(sw.dump_config, "dump_input", False), "requires --dump in"),
     ],
-    ids=["unrestorable-format", "golden-disable", "no-input-dump"],
+    ids=["unrestorable-format", "golden-disable"],
 )
 def test_prepare_rejects_incompatible_combinations(mutate, message):
-    """--no-prof 落盘拒绝 3 种不兼容组合（落什么由 dump 门控自然决定）。"""
+    """--no-prof 落盘拒绝不兼容组合（落什么由 dump 门控自然决定）。"""
     switches = _prepare_switches()
     mutate(switches)
 
     with pytest.raises(ValueError, match=message):
+        configure_manual_data(switches, _args(no_prof=True), "e2e")
+
+
+def test_output_refresh_rejects_xpu_golden_mode():
+    switches = _prepare_switches()
+    switches.dump_config = DumpConfig.from_cli("golden")
+    switches.golden_mode = "XPU"
+
+    with pytest.raises(ValueError, match="output refresh does not support --golden-mode XPU"):
         configure_manual_data(switches, _args(no_prof=True), "e2e")
 
 
@@ -294,19 +301,28 @@ def test_geir_no_prof_accepts_input_only_dump():
 # -- kernel 特有语义 ---------------------------------------------------------
 
 
-def test_kernel_no_prof_without_dump_pair_keeps_legacy():
-    """kernel --no-prof 但无 --dump in,golden → 不落盘，保持旧 dry-run 语义。"""
+@pytest.mark.parametrize("command", ["kernel", "aclnn", "geir", "e2e"])
+def test_no_prof_without_dump_does_not_create_data_directory(command):
     switches = SWITCHES()
     switches.dump_config = DumpConfig()
 
-    configure_manual_data(switches, _args(no_prof=True), "kernel")
+    configure_manual_data(switches, _args(no_prof=True), command)
 
     assert switches.no_prof is True
     assert switches.manual_data_dirs == ()
 
 
-def test_kernel_prepare_requires_exact_dump_pair(tmp_path):
-    """kernel 落盘需要精确的 --dump in,golden 组合 + 可恢复格式。"""
+@pytest.mark.parametrize(("command", "dump"), [("e2e", "out"), ("kernel", "out"), ("kernel", "in")])
+def test_no_prof_rejects_unsupported_standalone_dump(command, dump):
+    switches = SWITCHES()
+    switches.dump_config = DumpConfig.from_cli(dump)
+
+    with pytest.raises(ValueError, match="requires device execution|requires --dump in,golden"):
+        configure_manual_data(switches, _args(no_prof=True), command)
+
+
+def test_kernel_prepare_accepts_input_and_golden(tmp_path):
+    """Kernel supports a full prepare in a restorable format."""
     switches = _prepare_switches("npy")
 
     configure_manual_data(
@@ -319,12 +335,12 @@ def test_kernel_prepare_requires_exact_dump_pair(tmp_path):
     assert switches.manual_data_dirs == (str(tmp_path.resolve()),)
 
 
-def test_kernel_prepare_without_dump_pair_rejected(tmp_path):
-    """kernel 有目录但无 --dump in,golden → 报错。"""
+def test_kernel_prepare_without_artifacts_rejected(tmp_path):
+    """A directory alone does not identify any artifact to prepare."""
     switches = SWITCHES()
     switches.dump_config = DumpConfig()
 
-    with pytest.raises(ValueError, match="exactly --no-prof --dump in,golden"):
+    with pytest.raises(ValueError, match="requires --dump in, golden or xpu"):
         configure_manual_data(
             switches,
             _args(no_prof=True, manual_data_dirs=[str(tmp_path)]),

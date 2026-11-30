@@ -77,11 +77,11 @@ def test_resolve_spec_intersects_effective(monkeypatch, tmp_path):
 
 
 def test_do_xpu_profiling_resolve_failure_sets_empty_and_survives(monkeypatch, tmp_path, caplog):
-    """resolve_providers RuntimeError -> context.xpu_results = {} + error log,
-    no exception propagated (worker survives)."""
+    """Initial provider resolution failure logs a warning and leaves the worker alive."""
     from ttk.utilities.singleton import Singleton
 
     Singleton._instances.clear()
+    monkeypatch.setattr("ttk.remote.client._ENDPOINT_EVER_RESOLVED", False)
     monkeypatch.setenv("TTK_XPU_HEALTH_PATH", str(tmp_path / "h.json"))
     # Remote endpoints come from yaml (load_config), not TTK_XPU_ENDPOINTS env.
     # Load a yaml with the dead endpoint so the resolve-failure path is driven
@@ -110,9 +110,9 @@ def test_do_xpu_profiling_resolve_failure_sets_empty_and_survives(monkeypatch, t
 
     # OpInfoKeeper / TestSpecManager lookups must not break the fail-loud path;
     # the resolve failure happens after them, before collect_xpu_results.
-    with caplog.at_level(logging.ERROR):
+    with caplog.at_level(logging.WARNING):
         priority, xpu_results = prof._do_xpu_profiling(context, xpu_mode=0b11)  # must NOT raise
 
     assert xpu_results == {}  # empty: no provider dispatched
     assert priority is None  # resolve failed -> None priority
-    assert any("XPU resolve failed" in r.message for r in caplog.records)
+    assert any(r.levelno == logging.WARNING and "XPU resolve failed:" in r.message for r in caplog.records)

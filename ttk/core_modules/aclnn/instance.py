@@ -55,13 +55,13 @@ class AclnnInstance(InstanceBase):
             )
 
     def detect_device_count(self):
-        if self.switches.no_prof and self.switches.manual_data_dirs or self.switches.mode.is_model():
+        if self.switches.mode.is_model():
             self.switches.device_count = 1
         elif self.switches.device_count <= 0:
             self.switches.device_count = DSMIInterface().get_device_count()
 
     def detect_platform(self):
-        if self.switches.no_prof and self.switches.manual_data_dirs:
+        if self.switches.no_prof:
             if self.switches.dev_plat == "AUTO":
                 self.switches.dev_plat = "CPU"
             self.switches.short_soc_version = "cpu"
@@ -70,7 +70,7 @@ class AclnnInstance(InstanceBase):
             try:
                 self.switches.dev_plat = DSMIInterface().get_chip_info(0).get_complete_platform()
             except Exception as e:
-                if self.switches.validate_only or self.switches.no_prof and self.switches.manual_data_dirs:
+                if self.switches.validate_only:
                     raise RuntimeError(
                         "Try to get Ascend platform failed. Please specify it with option like: --plat=Ascend910A"
                     ) from e
@@ -85,7 +85,7 @@ class AclnnInstance(InstanceBase):
             os.environ.setdefault("ASCEND_SLOG_PRINT_TO_STDOUT", "1")
         if (
             not self.switches.compile_only
-            and not (self.switches.no_prof and self.switches.manual_data_dirs)
+            and not self.switches.no_prof
             and getattr(self.switches, "backend", None) != "npusim"
         ):
             self._compile_help_kernels()
@@ -159,8 +159,9 @@ class AclnnInstance(InstanceBase):
 
 def _dsmi_device_info(switches, dev_id: int) -> str:
     """DSMI 设备信息行（进度打印用；与 kernel 通路同源的 DSMI 直连语义）。"""
-    if switches.no_prof and switches.manual_data_dirs:
-        return f"manual-data:{dev_id} {switches.dev_plat}"
+    if switches.no_prof:
+        label = "manual-data" if switches.manual_data_dirs else "CPU"
+        return f"{label}:{dev_id} {switches.dev_plat}"
     if not switches.mode.is_online_board() or switches.compile_only:
         phyid = str(dev_id)
         platform = switches.dev_plat

@@ -20,6 +20,7 @@ from ttk.cli.bridge import run_with_switches
 from ttk.cli.e2e import register_e2e_command
 from ttk.cli.geir import register_geir_command
 from ttk.cli.kernel import register_kernel_command
+from ttk.switches import SWITCHES
 
 
 def _build_parser():
@@ -253,7 +254,7 @@ class TestRunWithSwitchesDispatch:
         mock_ins.fail_count = fail_count
         monkeypatch.setattr(instance_mod, "get_instance_by_name", lambda name: mock_ins)
 
-        sw = MagicMock()
+        sw = SWITCHES()
         sw.test_mode = test_mode
         sw.logging_to_file = False
         sw.input_files = ["x.csv"]

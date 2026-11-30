@@ -79,8 +79,8 @@ class FrameworkApiInstance(InstanceBase):
           无解析通道；且 onnx 域 golden 恒为 ReferenceEvaluator 同构参照
           （golden.py onnx 分支），无三方语义。manual_xpu_binaries 本地回放
           一并按首期边界拒绝；
-        - ``--dump xpu``：同上无远端通道，但对齐 normalize_xpu_options 的
-          既有降级范式——告警后关闭（显式请求才有数据可落，无数据则跳过）。
+        - ``--dump xpu``：输出选择性制备必须交付所选产物，因此报错；
+          其余场景仍按既有行为告警后关闭 XPU dump。
         """
         if switches.backend == "npusim":
             raise ValueError(
@@ -95,6 +95,10 @@ class FrameworkApiInstance(InstanceBase):
             xpu_reasons.append("--xpu-perf")
         if getattr(switches, "compare_method", None) == "cross_check":
             xpu_reasons.append("--compare cross_check")
+        dump_config = getattr(switches, "dump_config", None)
+        dump_xpu = getattr(dump_config, "dump_xpu", False)
+        if dump_xpu and getattr(switches, "no_prof", False) and not getattr(dump_config, "dump_input", True):
+            xpu_reasons.append("--no-prof --dump xpu")
         if xpu_reasons:
             raise ValueError(
                 f"ONNX_XPU_UNSUPPORTED: onnx 域不支持三方 XPU 通路（{', '.join(xpu_reasons)}）："
@@ -102,8 +106,7 @@ class FrameworkApiInstance(InstanceBase):
                 "且 onnx 域 golden 恒为 ReferenceEvaluator 同构参照；"
                 "请去掉这些开关，或改用 torch/tf 域用例"
             )
-        dump_config = getattr(switches, "dump_config", None)
-        if dump_config is not None and getattr(dump_config, "dump_xpu", False):
+        if dump_xpu:
             logging.warning("onnx 域不支持 --dump xpu（远端无 onnx 分发通道），XPU dump 已跳过")
             dump_config.dump_xpu = False
 

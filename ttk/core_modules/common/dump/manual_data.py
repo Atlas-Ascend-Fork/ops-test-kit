@@ -16,6 +16,7 @@ import pathlib
 import re
 import shutil
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -100,16 +101,25 @@ class ManualDataCase:
     testcase_name: str = field(default="", repr=False, compare=False)
 
     def dump(self, testcase, case_type: str, inputs, goldens, switches, scalars=()) -> pathlib.Path:
-        """数据集落盘（判定条件与 dump_manual_dataset 一致），委托内部 store。"""
         if self.store is None:
             raise ManualDataError("ManualDataCase has no backing store for write")
+        cfg = switches.dump_config
+        if not getattr(cfg, "dump_input", True) and getattr(switches, "golden_mode", "Enable") == "XPU":
+            raise ManualDataError("Output refresh does not support --golden-mode XPU; use --dump xpu")
         return self.store.dump(testcase, case_type, inputs, goldens, switches, scalars)
 
-    def dump_xpu(self, third_parties: dict, switches) -> None:
+    def dump_xpu(self, third_parties: dict, switches, *, testcase=None) -> None:
         """三方输出槽位写入数据集，委托内部 store。"""
         if self.store is None:
             raise ManualDataError("ManualDataCase has no backing store for write")
-        self.store.dump_xpu(self.testcase_name, third_parties, file_format=switches.dump_config.file_format)
+        cfg = switches.dump_config
+        self.store.dump_xpu(
+            self.testcase_name,
+            third_parties,
+            cfg.file_format,
+            selective=not getattr(cfg, "dump_input", True),
+            testcase=testcase,
+        )
 
     @property
     def has_goldens(self) -> bool:
@@ -362,6 +372,15 @@ def _expected_write_golden_count(testcase, case_type: str) -> Optional[int]:
     return _expected_golden_count(testcase, case_type)
 
 
+def _refresh_slot_keys(paths, pattern):
+    # 只按来源和槽号对比，XPU 的空占位不是实际旧结果。
+    return {
+        (m.group(1), int(m.group(2)))
+        for path in paths
+        if (m := pattern.fullmatch(path.name)) and (pattern is _DATA_FILE_NAME or m.group(3) != _NONE_DTYPE)
+    }
+
+
 def _same_bytes(left: pathlib.Path, right: pathlib.Path) -> bool:
     if left.stat().st_size != right.stat().st_size:
         return False
@@ -375,14 +394,15 @@ class ManualDataStore:
 
     @classmethod
     def dump_case(cls, testcase, switches) -> Optional[ManualDataCase]:
-        """Dump 方向数据集句柄：单输出目录，旧同名 case 先失效；未配目录返回 None。"""
+        """Open one destination. Only an explicit input rebuild invalidates the old case."""
         directories = resolve_manual_data_directories(switches, required=False)
         if not directories:
             return None
         if len(directories) > 1:
             raise ManualDataError("manual data output requires exactly one --manual-data-dirs path")
         store = cls(directories)
-        store.invalidate_case(testcase.testcase_name)
+        if getattr(getattr(switches, "dump_config", None), "dump_input", True):
+            store.invalidate_case(testcase.testcase_name)
         return ManualDataCase([], [], None, "", (), store=store, testcase_name=testcase.testcase_name)
 
     @classmethod
@@ -394,11 +414,28 @@ class ManualDataStore:
         notify_before_load: Optional[Callable[[], None]] = None,
         require_goldens: bool = True,
     ) -> Optional[ManualDataCase]:
-        """CLI 目录装载：no-prof / 未配目录 / 全空目录返回 None（正常生成）。"""
-        if getattr(switches, "no_prof", False):
-            return None
+        """Open a replay dataset or restore only the inputs of a selective prepare."""
         directories = resolve_manual_data_directories(switches, required=False)
-        if not directories or _all_roots_empty(directories):
+        if not directories:
+            return None
+        if getattr(switches, "no_prof", False):
+            if getattr(getattr(switches, "dump_config", None), "dump_input", True):
+                return None
+            store = cls(directories)
+            target = store.case_dir(testcase.testcase_name)
+            saved = None
+            if target.exists() or target.is_symlink():
+                if notify_before_load is not None:
+                    notify_before_load()
+                saved = store.load_case(
+                    testcase, case_type, require_goldens=False, prepare_format=switches.dump_config.file_format
+                )
+            if saved is None:
+                logging.info(
+                    "[%s] no saved inputs in %s; generating inputs from testcase", testcase.testcase_name, target
+                )
+            return saved
+        if _all_roots_empty(directories):
             return None
         # 回放就是复用已存 golden，所以只禁止 Disable：Disable 的 SUPPRESSED 分支
         # 在 manual 装载之后才判断，放行会让本应跳过的生成结果参与比对。
@@ -417,12 +454,26 @@ class ManualDataStore:
         return store.load_case(testcase, case_type, require_goldens=require_goldens)
 
     def dump(self, testcase, case_type: str, inputs, goldens, switches, scalars=()) -> pathlib.Path:
-        """数据集落盘：判定 --dump golden 且无占位串后委托 write_case。
-
-        golden 槽数写侧核对（回放侧仅 aclnn/kernel/geir 兜底、e2e 须宽松，
-        错位真值只能在制备侧拦——写侧漏检会让回放比对静默错）。
-        """
+        """重建数据集，或独立写出本轮 CPU Golden。"""
+        cfg = switches.dump_config
         golden_values = tuple(goldens or ())
+        if not getattr(cfg, "dump_input", True):
+            target = self.case_dir(testcase.testcase_name)
+            if cfg.dump_golden:
+                # 跳过失败占位串，保留合法的 None 槽和其他结果的原索引。
+                slots = [(idx, value) for idx, value in enumerate(golden_values) if not isinstance(value, str)]
+                if slots:
+                    declared = _expected_write_golden_count(testcase, case_type)
+                    expected = (("golden", idx) for idx in range(max(len(golden_values), declared or 0)))
+                    with self._replace_slots(target, cfg.file_format, golden=True, expected=expected) as stage:
+                        for idx, value in slots:
+                            self._write_single(stage, idx, value, None, "golden", cfg.file_format)
+                    logging.info("[%s] refreshed golden in %s", testcase.testcase_name, target)
+                else:
+                    logging.warning(
+                        "[%s] no Golden output to refresh; existing Golden files kept", testcase.testcase_name
+                    )
+            return target
         write_goldens = bool(getattr(switches.dump_config, "dump_golden", False)) and not any(
             isinstance(g, str) for g in golden_values
         )
@@ -557,23 +608,113 @@ class ManualDataStore:
         path = case_dir / f"{stem}.{file_format}"
         get_formatter(file_format).dump(array, str(path.parent), stem)
 
-    def dump_xpu(self, testcase_name: str, third_parties: dict, file_format: str = "bin") -> None:
-        """三方输出槽位追加写入已有 case 目录（采集发生在 input/golden 之后）。
+    @staticmethod
+    def _check_prepare_format(paths, file_format):
+        for path in paths:
+            if path.suffix != f".{file_format}" and (
+                _DATA_FILE_NAME.fullmatch(path.name)
+                or _XPU_FILE_NAME.fullmatch(path.name)
+                or _DEBUG_INPUT_FILE_NAME.fullmatch(path.name)
+            ):
+                raise ManualDataError(
+                    f"manual-data format mismatch: {path.name} does not match --dump-format {file_format}"
+                )
 
-        命名与 --dump xpu 协议一致：xpu_{provider}_{idx}_{dtype}[_shape_{token}].{ext}，
-        bin 靠文件名 shape 段自描述；None/str 槽跳过但保留 idx；回放时
-        _scan_case 按文件名对齐读取。provider 名校验同 DataDumper.dump_xpu。
-        """
+    @staticmethod
+    @contextmanager
+    def _replace_slots(target, file_format, *, golden=False, providers=(), expected=()):
+        """Write the requested roles first, then replace only their old files."""
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=f".{target.name}.", dir=target.parent) as temp:
+            stage = pathlib.Path(temp)
+            yield stage
+            if target.is_symlink():
+                raise ManualDataError(f"manual-data case path is not a regular directory: {target}")
+            target.mkdir(exist_ok=True)
+            paths = list(target.iterdir())
+            ManualDataStore._check_prepare_format(paths, file_format)
+            previous = []
+            for path in paths:
+                slot = _DATA_FILE_NAME.fullmatch(path.name)
+                xpu = _XPU_FILE_NAME.fullmatch(path.name)
+                if (golden and slot and slot.group(1) == "golden") or (xpu and xpu.group(1) in providers):
+                    if path.is_symlink() or not path.is_file():
+                        raise ManualDataError(f"manual-data output is not a regular file: {path}")
+                    previous.append(path)
+            updates = list(stage.iterdir())
+            backup = stage / "previous"
+            backup.mkdir()
+            published = []
+            try:
+                for path in previous:
+                    os.replace(path, backup / path.name)
+                for path in updates:
+                    os.replace(path, target / path.name)
+                    published.append(target / path.name)
+            except OSError:
+                for path in published:
+                    path.unlink()
+                for path in backup.iterdir():
+                    os.replace(path, target / path.name)
+                raise
+            # 预期槽仅用于发布后的告警，不决定是否写盘。
+            pattern = _DATA_FILE_NAME if golden else _XPU_FILE_NAME
+            missing = set(expected).union(_refresh_slot_keys(previous, pattern)) - _refresh_slot_keys(updates, pattern)
+            if missing:
+                logging.warning(
+                    "[%s] partial %s refresh: missing slots %s (source, index); saved current outputs only",
+                    target.name,
+                    "Golden" if golden else "XPU",
+                    sorted(missing),
+                )
+
+    def dump_xpu(
+        self, testcase_name: str, third_parties: dict, file_format: str = "bin", *, selective=False, testcase=None
+    ) -> None:
+        """Append XPU results, or refresh providers with results from this run."""
+        if not selective:
+            self._dump_xpu_files(self._find_case(testcase_name), third_parties, file_format)
+            return
+        available = {
+            provider: outputs
+            for provider, outputs in third_parties.items()
+            if any(value is not None and not isinstance(value, str) for value in outputs)
+        }
+        empty_providers = [str(provider) for provider in third_parties if provider not in available]
+        if empty_providers or not available:
+            logging.warning(
+                "[%s] no XPU output to refresh for %s; their existing XPU files kept",
+                testcase_name,
+                ", ".join(empty_providers) or "requested providers",
+            )
+        if not available:
+            return
+        specs = getattr(testcase, "flat_output_shapes", None)
+        if specs is None:
+            specs = getattr(testcase, "flat_output_view_shapes", None)
+        specs = specs or getattr(testcase, "flat_output_dtypes", ()) or ()
+        extra = getattr(testcase, "shape_unknown_slot_count", 0)
+        declared = {idx for idx, spec in enumerate(specs[:-extra] if extra else specs) if spec is not None}
+        expected = {
+            (str(provider), idx)
+            for provider, outputs in available.items()
+            for idx in declared.union(idx for idx, value in enumerate(outputs) if isinstance(value, str))
+        }
+        target = self.case_dir(testcase_name)
+        with self._replace_slots(target, file_format, providers=available, expected=expected) as stage:
+            self._dump_xpu_files(stage, available, file_format)
+        logging.info("[%s] refreshed xpu in %s", testcase_name, target)
+
+    @staticmethod
+    def _dump_xpu_files(case_dir, third_parties, file_format):
         from .dumper import _validate_xpu_provider
 
-        case_dir = self._find_case(testcase_name)
         for provider, outputs in (third_parties or {}).items():
             _validate_xpu_provider(provider)
             for idx, data in enumerate(outputs):
                 if data is None or isinstance(data, str):
                     continue
-                label = f"xpu[{provider}][{idx}]"
-                array = _as_numpy(data, label)
+                array = _as_numpy(data, f"xpu[{provider}][{idx}]")
                 dtype_name = _encode_dtype_name(array.dtype.name)
                 stem = _stem_with_bin_shape(f"xpu_{provider}_{idx}_{dtype_name}", file_format, tuple(array.shape))
                 get_formatter(file_format).dump(array, str(case_dir), stem)
@@ -590,7 +731,7 @@ class ManualDataStore:
         raise ManualDataError(f"manual-data case {testcase_name!r} was not found; checked: " + ", ".join(checked))
 
     @staticmethod
-    def _scan_case(case_dir: pathlib.Path):
+    def _scan_case(case_dir: pathlib.Path, *, prepare_format=None):
         entries_by_format = {file_format: {} for file_format in SUPPORTED_MANUAL_DATA_FORMATS}
         xpu_by_format = {file_format: {} for file_format in SUPPORTED_MANUAL_DATA_FORMATS}
         ignored_debug_files = []
@@ -598,10 +739,14 @@ class ManualDataStore:
             paths = sorted(case_dir.iterdir(), key=lambda item: item.name)
         except Exception as exc:
             raise ManualDataError(f"cannot list manual-data case directory {case_dir}: {exc}") from exc
-        if not paths:
+        if prepare_format is not None:
+            ManualDataStore._check_prepare_format(paths, prepare_format)
+        elif not paths:
             raise ManualDataError(f"manual-data case directory is empty: {case_dir}")
 
         for path in paths:
+            if prepare_format is not None and not path.name.startswith(("input_", "scalar_")):
+                continue
             if path.is_symlink() or not path.is_file():
                 raise ManualDataError(f"manual-data case contains a non-regular file: {path}")
             xpu_match = _XPU_FILE_NAME.fullmatch(path.name)
@@ -683,6 +828,8 @@ class ManualDataStore:
             for file_format in SUPPORTED_MANUAL_DATA_FORMATS
             if entries_by_format[file_format] or xpu_by_format[file_format]
         ]
+        if prepare_format is not None and not available_formats:
+            return {}, (), ""
         selected_format = available_formats[0]
         if len(available_formats) > 1:
             logging.info(
@@ -710,9 +857,13 @@ class ManualDataStore:
             raise ManualDataError(f"{role} slot count {len(files)} != CSV {expected_count}")
         return files
 
-    def load_case(self, testcase, case_type: str, require_goldens: bool = True) -> ManualDataCase:
+    def load_case(
+        self, testcase, case_type: str, require_goldens: bool = True, *, prepare_format=None
+    ) -> Optional[ManualDataCase]:
         case_dir = self._find_case(testcase.testcase_name)
-        entries, xpu_entries, file_format = self._scan_case(case_dir)
+        entries, xpu_entries, file_format = self._scan_case(case_dir, prepare_format=prepare_format)
+        if prepare_format is not None and not entries:
+            return None
         full_input_specs = _input_specs(testcase, case_type)
         saved_input_indexes = _saved_input_indexes(testcase, case_type, len(full_input_specs))
         compact_input_specs = [full_input_specs[index] for index in saved_input_indexes]

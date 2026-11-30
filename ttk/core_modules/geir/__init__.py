@@ -83,7 +83,6 @@ class GeirInstance(InstanceBase):
         os.environ["TTK_SHORT_SOC_VERSION"] = self.switches.short_soc_version
 
     def detect_device_count(self):
-        """设备数解析：DSMI 探测；无 NPU 时回退 CPU 数 min(max(cpu-1,1),4) 并告警。"""
         if self.switches.device_count <= 0:
             self.switches.device_count = DSMIInterface().get_device_count()
         if self.switches.device_count <= 0:
@@ -133,6 +132,8 @@ class GeirInstance(InstanceBase):
         return GeirReturnStructure.get_titles(is_binary=is_binary)
 
     def get_device_info(self, dev_id: int) -> str:
+        if self.switches.no_prof:
+            return f"CPU:{dev_id}"
         try:
             chip = DSMIInterface().get_chip_info(dev_id)
             platform = chip.get_complete_platform()

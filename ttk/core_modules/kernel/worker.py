@@ -36,8 +36,10 @@ from ..common.dump import (
 from ..common.logging import build_single_log_dir, default_logging_config, release_case_stdout
 from ..common.plugin import SpecResolver
 from ..common.process import DeviceLock, gate_host_memory, process_context
+from ..common.result import NO_PROF_DETAIL
 from ..common.testcase.batch import resolve_deterministic_level
 from ..common.testcase.input_data import reseed_per_testcase
+from ..common.xpu import preparing_outputs_only
 from .compare import comparing, handle_profiling_result
 from .compile.dynamic import dynamic_compilation
 from .compile.static import static_compilation
@@ -99,14 +101,9 @@ def early_end(context, print_content):
     return return_structure
 
 
-def _dump_only_end(context: TestcaseKernel, xpu_results=None):
-    """dump-only（--no-prof）数据落盘完成后的提前结束（MANUAL_DATA_PREPARED）。"""
-    compare_result = ComparisonResult(None).set(
-        "MANUAL_DATA_PREPARED",
-        "MANUAL_DATA_PREPARED",
-        "MANUAL_DATA_PREPARED",
-        "PASS",
-    )
+def _no_prof_end(context: TestcaseKernel, xpu_results=None):
+    """不上板的成功收尾，不做精度比对。"""
+    compare_result = ComparisonResult(None).set(NO_PROF_DETAIL, NO_PROF_DETAIL, NO_PROF_DETAIL, "PASS")
     return_structure = KernelReturnStructure()
     return_structure.construct(context, compare_result, "PASS", xpu_results)
     _profiling_end_print(context, compare_result, "PASS")
@@ -238,12 +235,15 @@ def _open_dump_only_store(context: TestcaseKernel, switches):
     return _create_dump_case(context)
 
 
-def _resolve_manual_stores(context: TestcaseKernel, switches, process_ctx, dump_case):
+def _resolve_manual_stores(context: TestcaseKernel, switches, process_ctx):
     """load 方向：加载已存用例；目录全空首跑 → 返回落盘 store（生成后写入）。
 
     返回 (manual_case, dump_case, early_result)；early_result 非 None = 提前结束。
     """
-    if switches.no_prof or not switches.manual_data_dirs:
+    dump_case, error = _open_dump_only_store(context, switches)
+    if error is not None:
+        return None, None, error
+    if not switches.manual_data_dirs or (switches.no_prof and switches.dump_config.dump_input):
         return None, dump_case, None
     try:
         manual_case = resolve_manual_case(
@@ -291,7 +291,7 @@ def _generate_input(context: TestcaseKernel, switches, process_ctx, manual_case,
             return None, early_end(context, f"MANUAL_DATA_READ_FAILURE: {exc}")
         return None, early_end(context, "INPUT_GEN_FAILURE")
     prepared_inputs = None
-    if dump_case is not None and manual_case is None:
+    if dump_case is not None and switches.dump_config.dump_input:
         # 生成态数据将写入 store：先快照（设备执行可能原地改动 backing storage）
         try:
             prepared_inputs = snapshot_manual_values(tuple(deep_flatten(context.input_arrays or ())), "input")
@@ -347,6 +347,8 @@ def _prepare_golden(
 
     switches = get_global_storage()
     process_ctx = process_context()
+    if switches.no_prof and switches.manual_data_dirs and not switches.dump_config.dump_golden:
+        return None  # Device execution is skipped, so output allocation is unnecessary.
     stored_goldens = None
     if manual_case is not None:
         try:
@@ -418,11 +420,10 @@ def _write_manual_dump(context: TestcaseKernel, dump_case, prepared_inputs):
     process_ctx = process_context()
     try:
         process_ctx.notify_status("OnWriteManualData")
-        case_dir = dump_manual_dataset(dump_case, context, "kernel", prepared_inputs, context.golden_arrays, switches)
+        dump_manual_dataset(dump_case, context, "kernel", prepared_inputs, context.golden_arrays, switches)
     except Exception as exc:
         logging.exception("Manual Kernel data dump failure")
         return early_end(context, f"MANUAL_DATA_PREPARE_FAILURE: {exc}")
-    logging.info("[%s] manual Kernel data dumped: %s", context.testcase_name, case_dir)
     return None
 
 
@@ -450,7 +451,7 @@ def _dispatch_xpu(context: TestcaseKernel, need_3party, manual_case=None):
     process_ctx = process_context()
     golden_is_xpu = switches.golden_mode == "XPU"
     mode = xpu_mode(switches, need_3party)  # golden-XPU / --dump xpu 已并入 DATA
-    if mode & XPU_DATA:
+    if mode & XPU_DATA and not preparing_outputs_only(switches):
         manual = load_third_parties(context, manual_case)
         if manual is not None:
             # 双来源短路：CSV manual_xpu_binaries 显式路径 / manual-data case 目录槽位
@@ -459,7 +460,7 @@ def _dispatch_xpu(context: TestcaseKernel, need_3party, manual_case=None):
 
     if mode == 0:
         return XpuDispatch.ready((None, None, None))
-    if golden_is_xpu or not xpu_overlap_enabled():
+    if golden_is_xpu or preparing_outputs_only(switches) or not xpu_overlap_enabled():
         process_ctx.notify_status("OnXpuProfiling")
         return XpuDispatch.ready(_collect_xpu_remote(context, mode, None, None, need_3party))
     # 重叠：主线程快照输入（防 NPU 执行原地改写 vs 线程序列化读竞争），线程跑采集
@@ -574,8 +575,7 @@ def _device_profiling(context: TestcaseKernel, dev_id, device_grant_events, devi
 def _compare_and_finalize(context: TestcaseKernel, tol_state, third_parties, xpu_results):
     switches = get_global_storage()
     if switches.no_prof:
-        # 跳过 device 执行：无设备输出可比对，dump-only 收尾
-        return _dump_only_end(context, xpu_results)
+        return _no_prof_end(context, xpu_results)
     process_ctx = process_context()
     process_ctx.notify_status("PostProfiling")
     passed = handle_profiling_result(context)
@@ -656,11 +656,7 @@ def _run_profile(
     gate_host_memory(switches.no_memory_check, process_ctx)
 
     # dump 方向：--no-prof 落盘（bridge 仅在写方向激活时设置 manual_data_dirs）
-    dump_case, early_result = _open_dump_only_store(context, switches)
-    if early_result is not None:
-        return early_result
-
-    manual_case, dump_case, early_result = _resolve_manual_stores(context, switches, process_ctx, dump_case)
+    manual_case, dump_case, early_result = _resolve_manual_stores(context, switches, process_ctx)
     if early_result is not None:
         return early_result
 
@@ -672,6 +668,9 @@ def _run_profile(
     if early_result is not None:
         return early_result
 
+    xpu = None
+    if preparing_outputs_only(switches):
+        xpu = _dispatch_xpu(context, tol_state.need_3party, manual_case)
     early_result = _prepare_golden(context, manual_case, tol_state, dev_id, device_grant_events, device_granted_indices)
     if early_result is not None:
         return early_result
@@ -680,22 +679,21 @@ def _run_profile(
     if early_result is not None:
         return early_result
 
-    golden_is_xpu = switches.golden_mode == "XPU"
-    xpu = _dispatch_xpu(context, tol_state.need_3party, manual_case)  # 三方 dispatch
-    if golden_is_xpu:
-        # golden-XPU：三方即 golden，设备前收割（FAIL 不空跑设备 + golden 落盘契约）
-        early_result = _xpu_promote_golden(context, xpu)
-        if early_result is not None:
-            return early_result
-    # no-prof：_device_profiling 内早退、_compare_and_finalize 内 dump-only
-    # 收尾——中间 _collect_xpu 正常收割远端三方并落 xpu 槽位
+    if xpu is None:
+        xpu = _dispatch_xpu(context, tol_state.need_3party, manual_case)  # 三方 dispatch
+    early_result = _xpu_promote_golden(context, xpu, switches)
+    if early_result is not None:
+        return early_result
+    # no-prof 跳过设备执行与比对，仍收割已请求的 XPU 输出。
     _device_profiling(context, dev_id, device_grant_events, device_granted_indices)
     third_parties, xpu_results = _collect_xpu(context, switches, xpu, dump_case)
     return _compare_and_finalize(context, tol_state, third_parties, xpu_results)
 
 
-def _xpu_promote_golden(context: TestcaseKernel, xpu):
+def _xpu_promote_golden(context: TestcaseKernel, xpu, switches):
     """golden-XPU 装配（设备前收割）：三方即 golden，缺失则整例 FAIL 提前返回。"""
+    if switches.golden_mode != "XPU":
+        return None
     third_parties, xpu_results, _provider = xpu.collect()
     early_result = _assemble_xpu_golden(context, third_parties, golden_is_xpu=True, xpu_results=xpu_results)
     if early_result is not None:

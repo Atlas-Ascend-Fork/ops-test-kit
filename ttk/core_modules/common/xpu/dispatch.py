@@ -17,7 +17,7 @@
 # client/server 共享），此处 re-export 保持 worker 侧统一从 common.xpu 导入
 from ....remote import DATA as XPU_DATA  # noqa: F401
 from ....remote import PERF as XPU_PERF  # noqa: F401
-from ....remote import xpu_mode  # noqa: F401
+from ....remote import preparing_outputs_only, xpu_mode  # noqa: F401
 
 # 重叠请求的 NPU 预算默认缓冲（--proc-timeout 未配置时）
 _DEFAULT_NPU_BUDGET_S = 600.0

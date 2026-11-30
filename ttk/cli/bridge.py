@@ -450,28 +450,33 @@ def _parse_core_limit(value):
     return (ai_limit, vec_limit)
 
 
-def _configure_manual_data_dump(sw, command, directories):
-    """--no-prof 落盘方向：显式目录或默认目录，仅保留写侧成立的硬约束。
+def _validate_no_prof_without_manual_output(sw, directories):
+    if sw.dump_config.dump_output:
+        raise ValueError("--no-prof --dump out requires device execution")
+    if directories:
+        raise ValueError("--no-prof requires --dump in, golden or xpu (manual-data output)")
+    if sw.golden_mode in ("NPU", "XPU") or sw.xpu_perf:
+        raise ValueError("--no-prof without --dump cannot use --golden-mode NPU/XPU or --xpu-perf")
 
-    落什么由 DumpConfig 门控自然决定（不上板就没有 output 可落）；不做
-    "必须/禁止 out" 类人工约束。Kernel 例外：output 分配依赖 Golden，
-    落盘必须 in+golden 成对。
-    """
+
+def _configure_manual_data_dump(sw, command, directories):
+    """Select a preparation destination for any requested restorable artifact."""
     cfg = sw.dump_config
-    kernel_pair = cfg.dump_input and cfg.dump_golden
-    if command == "kernel" and not directories and not kernel_pair:
-        return  # kernel legacy dry-run：--no-prof 纯关执行，无落盘意图
+    if not (cfg.dump_input or cfg.dump_golden or cfg.dump_xpu):
+        _validate_no_prof_without_manual_output(sw, directories)
+        return
+    if command == "kernel" and cfg.dump_input and not cfg.dump_golden:
+        raise ValueError("Kernel manual-data input preparation requires --dump in,golden")
     if command == "kernel" and sw.compile_only:
         raise ValueError("--compile-only cannot be combined with Kernel manual-data output")
-    if command == "kernel" and directories and not kernel_pair:
-        raise ValueError("Kernel manual-data output requires exactly --no-prof --dump in,golden")
-    if not cfg.dump_input:
-        if directories:
-            raise ValueError("--no-prof manual-data output requires --dump in")
-        raise ValueError("--no-prof requires --dump in (manual-data output)")
     if cfg.file_format not in ("bin", "pt", "npy"):
         raise ValueError(
             f"--dump-format {cfg.file_format!r} is not restorable for manual-data output; use bin, pt, or npy"
+        )
+    if not cfg.dump_input and sw.golden_mode == "XPU":
+        raise ValueError(
+            "--no-prof output refresh does not support --golden-mode XPU; "
+            "use --dump xpu for third-party outputs and Enable/Promote for Golden"
         )
     if cfg.dump_golden and sw.golden_mode == "Disable":
         raise ValueError("--no-prof golden output requires CPU golden generation; --golden-mode Disable is invalid")
@@ -619,6 +624,11 @@ def run_with_switches(sw):
         import ttk.core_modules.geir  # noqa: F401  # Instance 宿主为包根
     elif sw.test_mode == "framework-api":
         sw.framework = _detect_framework_from_csv(sw.input_files, getattr(sw, "sheet", None))
+        # ONNX handles unsupported XPU options in FrameworkApiInstance, regardless of remote config.
+        if sw.framework != "onnx":
+            from ttk.cli.common import normalize_xpu_options
+
+            normalize_xpu_options(sw)
         from ttk.core_modules.framework_api import instance  # noqa: F401
     from ttk.core_modules.common.instance import get_instance_by_name
 

@@ -179,15 +179,16 @@ def test_golden_failure_placeholder_does_not_block_execution(monkeypatch):
 
 
 def test_no_prof_skips_device_but_collects_xpu(monkeypatch):
-    """--no-prof 放宽语义：本地设备不执行，远端三方采集照常，MANUAL_DATA_PREPARED 收尾。"""
+    """--no-prof --dump xpu 不上板，但仍采集远端输出。"""
     switches = _switches()
     switches.no_prof = True
+    switches.dump_config = DumpConfig.from_cli("xpu")
     inputs = [np.ones(2, np.float32), np.zeros(2, np.float32)]
     result = [np.array([3.0, 4.0], np.float32)]
     _apply_common_stubs(monkeypatch, switches, inputs, result)
     case = _e2e_case("no_prof_xpu")
 
-    monkeypatch.setattr(e2e_worker, "manual_data_dump_case", lambda _tc, _sw: None)
+    monkeypatch.setattr(e2e_worker, "manual_data_dump_case", lambda _tc, _sw: object())
     monkeypatch.setattr(e2e_worker, "dump_manual_dataset", lambda *_a, **_k: None)
     dispatched, collected = [], []
     monkeypatch.setattr(e2e_worker, "_dispatch_xpu", lambda ctx: dispatched.append(1))
@@ -202,7 +203,7 @@ def test_no_prof_skips_device_but_collects_xpu(monkeypatch):
     assert dispatched == [1]
     assert collected == [1]  # 远端三方采集照常
     assert return_struct.precision_status == "PASS"
-    assert str(return_struct.eager_precision) == "MANUAL_DATA_PREPARED"
+    assert str(return_struct.eager_precision) == "NO_PROF"
 
 
 class _ManualCaseStub:

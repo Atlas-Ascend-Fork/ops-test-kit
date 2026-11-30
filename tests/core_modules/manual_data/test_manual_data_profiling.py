@@ -187,7 +187,7 @@ def test_e2e_prepare_stops_before_api_resolution_and_device_execution(monkeypatc
     )
 
     assert result.precision_status == "PASS"
-    assert result.eager_precision == "MANUAL_DATA_PREPARED"
+    assert result.eager_precision == "NO_PROF"
     assert not resolve_api.called
     assert not execute.called
     store = ManualDataStore(tmp_path)
@@ -237,7 +237,7 @@ def test_e2e_dynamic_input_only_prepare_records_none_for_replay(monkeypatch, tmp
     e2e_profiling._run_profile(case, backend, {}, {}, 0, switches, result)
 
     assert result.precision_status == "PASS"
-    assert result.eager_precision == "MANUAL_DATA_PREPARED"
+    assert result.eager_precision == "NO_PROF"
     case_dir = ManualDataStore(tmp_path).case_dir(case.testcase_name)
     assert (case_dir / "input_1_none.bin").stat().st_size == 0
     assert ManualDataStore(tmp_path).load_case(case, "e2e").inputs[1] is None
@@ -541,7 +541,7 @@ def test_aclnn_prepare_stops_before_device_execution(monkeypatch, tmp_path):
     result = aclnn_profiling.run(case, {}, {}, 0)
 
     assert result.precision_status == "PASS"
-    assert result.precision == "MANUAL_DATA_PREPARED"
+    assert result.precision == "NO_PROF"
     assert not execute.called
     assert not compare.called
     loaded = ManualDataStore(tmp_path).load_case(case, "aclnn")
@@ -595,7 +595,7 @@ def test_aclnn_prepare_collects_xpu_perf_metrics(monkeypatch, tmp_path):
     result = aclnn_profiling.run(case, {}, {}, 0)
 
     assert result.precision_status == "PASS"
-    assert result.precision == "MANUAL_DATA_PREPARED"
+    assert result.precision == "NO_PROF"
     assert not execute.called
     assert result.xpu_metrics["torch"]["device_us"] == 12.5
     assert result.xpu_metrics["torch"]["status"] == "PASS"
@@ -639,7 +639,7 @@ def test_aclnn_dynamic_input_only_prepare_records_none_for_replay(monkeypatch, t
     result = aclnn_profiling.run(case, {}, {}, 0)
 
     assert result.precision_status == "PASS"
-    assert result.precision == "MANUAL_DATA_PREPARED"
+    assert result.precision == "NO_PROF"
     assert not preprocess.called
     case_dir = ManualDataStore(tmp_path).case_dir(case.testcase_name)
     assert (case_dir / "input_1_none.bin").stat().st_size == 0
@@ -866,7 +866,7 @@ def test_e2e_no_prof_signature_stub_resolves_param_plan(monkeypatch, tmp_path):
     """未装包制备：--sig 注解 stub 提供 param plan（无 torch 时跳过——装载需 parse_schema）。
 
     自定义 torch.ops 命名空间（无真实包可 import）下 A/B：无签名 →
-    PARAM_PLAN_FAILURE；带签名 → 输入照常生成并落 MANUAL_DATA_PREPARED。
+    PARAM_PLAN_FAILURE；带签名 → 输入照常生成，精度明细为 NO_PROF。
     """
     pytest.importorskip("torch")
     stub = tmp_path / "sig_stub.py"
@@ -942,7 +942,7 @@ def test_e2e_no_prof_signature_stub_resolves_param_plan(monkeypatch, tmp_path):
 
         treated = _run(with_signature=True)
         assert treated.precision_status == "PASS"
-        assert treated.eager_precision == "MANUAL_DATA_PREPARED"
+        assert treated.eager_precision == "NO_PROF"
         store = ManualDataStore(tmp_path)
         assert (store.case_dir("e2e_sig_stub") / "input_0_float32.bin").is_file()
     finally:

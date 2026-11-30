@@ -235,12 +235,14 @@ def dump_xpu_slot_files(testcase, switches, third_parties, provider, dump_case=N
     与 input/golden 同目录；其余场景写调试 dump 目录（DataDumper）。命名协议：
     xpu_{provider}_{idx}_{dtype}[_shape_{dims}].{ext}。
     """
-    if not third_parties:
+    cfg = getattr(switches, "dump_config", None)
+    if not getattr(cfg, "dump_xpu", False):
         return
-    if not getattr(getattr(switches, "dump_config", None), "dump_xpu", False):
+    selective = dump_case is not None and not getattr(cfg, "dump_input", True)
+    if not third_parties and not selective:
         return
     if dump_case is not None:
-        dump_case.dump_xpu({provider: list(third_parties)}, switches)
+        dump_case.dump_xpu({provider: list(third_parties or ())}, switches, testcase=testcase)
         return
     name_prefix = getattr(testcase, "dump_file_prefix", None) or getattr(testcase, "testcase_name", None) or "case"
     DataDumper(switches, name_prefix).dump_xpu({provider: list(third_parties)})

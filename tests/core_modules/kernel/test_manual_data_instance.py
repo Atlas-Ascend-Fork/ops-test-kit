@@ -12,6 +12,8 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+
 from ttk.core_modules.kernel.instance import KernelInstance
 
 
@@ -30,12 +32,20 @@ def _instance():
     return instance
 
 
-def test_prepare_uses_one_logical_worker_without_querying_devices(monkeypatch):
+@pytest.mark.parametrize(
+    ("directories", "requested_count", "worker_slots"),
+    [((), -1, 1), (("out",), -1, 1), ((), 2, 1), (("out",), 2, 1)],
+)
+def test_no_prof_resolves_logical_slots_without_querying_devices(
+    monkeypatch, directories, requested_count, worker_slots
+):
     instance = _instance()
+    instance.switches.manual_data_dirs = directories
+    instance.switches.device_count = requested_count
     dsmi = MagicMock(side_effect=AssertionError("DSMI must not be queried"))
     monkeypatch.setattr("ttk.core_modules.kernel.instance.DSMIInterface", dsmi)
 
-    instance.detect_device_count()
+    instance._resolve_device_count()
 
-    assert instance.switches.device_count == 1
+    assert instance.switches.device_count == worker_slots
     assert not dsmi.called

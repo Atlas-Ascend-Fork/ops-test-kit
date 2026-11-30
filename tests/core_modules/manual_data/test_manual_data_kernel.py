@@ -209,7 +209,7 @@ def test_kernel_no_prof_dump_snapshots_input_and_stops_before_device(monkeypatch
     monkeypatch.setattr(profiling, "gen_output", generate_output)
     monkeypatch.setattr(profiling, "SpecResolver", _SpecResolverStub(lambda *_: None))
     monkeypatch.setattr(profiling, "execute_on_device", device_execution)
-    monkeypatch.setattr(profiling, "_dump_only_end", lambda *_: prepared)
+    monkeypatch.setattr(profiling, "_no_prof_end", lambda *_: prepared)
 
     result = profiling.run(case, {}, {}, 0)
 

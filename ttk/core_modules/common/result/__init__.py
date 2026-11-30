@@ -19,12 +19,14 @@ batch_consistency_id/deterministic_status/xpu_metrics/npu_memory）由
 各通路结果结构体继承声明。
 """
 
-__all__ = ["ReturnStructureBase", "CompareResult", "format_xpu_metrics"]
+__all__ = ["ReturnStructureBase", "CompareResult", "NO_PROF_DETAIL", "format_xpu_metrics"]
 
 # Standard Packages
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any
+
+NO_PROF_DETAIL = "NO_PROF"
 
 
 @dataclass

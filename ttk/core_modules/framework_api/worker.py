@@ -51,7 +51,8 @@ from ..common.invoke import golden_mode
 from ..common.logging import build_single_log_dir, default_logging_config
 from ..common.plugin import SpecResolver
 from ..common.process import DeviceLock, MultiDeviceLock, gate_host_memory, process_context
-from ..common.result import format_xpu_metrics
+from ..common.result import NO_PROF_DETAIL, format_xpu_metrics
+from ..common.xpu import preparing_outputs_only
 from .adapter import adapter_for_testcase
 from .compare import (
     dump_goldens,
@@ -710,12 +711,9 @@ def _generate_golden(testcase, raw_inputs, switches, backend, promote, dev_id=0,
         testcase.golden_mode_override = prev
 
 
-def _dump_only_end(testcase, return_struct, golden_nps, switches):
-    """dump-only（--no-prof）收尾行（MANUAL_DATA_PREPARED）。
-
-    纯收尾：数据落盘在 _manual_data_dump（对齐 kernel/aclnn 分层）。
-    """
-    return_struct.construct("MANUAL_DATA_PREPARED", "PASS", None)
+def _no_prof_end(testcase, return_struct, golden_nps, switches):
+    """不上板的成功收尾，不做精度比对。"""
+    return_struct.construct(NO_PROF_DETAIL, "PASS", None)
     _profiling_end_print(testcase, return_struct, golden_nps, switches)
 
 
@@ -827,22 +825,25 @@ def _run_profile(testcase, backend, device_grant_events, device_granted_indices,
     ctx.process_ctx = process_context()
     return_struct.batch_consistency_id = getattr(testcase, "batch_consistency_id", None)
 
-    # 前六步失败短路：任一早期收尾即返回
+    # Early failures are recorded in return_struct.
     for step in (
         _check_preconditions,
         _resolve_manual_stores,
         _check_dynamic_golden_source,
         _generate_input,
-        _prepare_golden,
-        _manual_data_dump,
     ):
         if step(ctx):
             return
 
+    # Capture the selective remote result before an in-place golden can change its inputs.
+    selective = preparing_outputs_only(switches)
+    if selective:
+        _dispatch_xpu(ctx)
+    if _prepare_golden(ctx) or _manual_data_dump(ctx):
+        return
     _resolve_api(ctx)
-
-    # XPU 三方预派发（不命中返回 None，走执行后同步采集）
-    _dispatch_xpu(ctx)
+    if not selective:
+        _dispatch_xpu(ctx)
     # golden-XPU：三方即 golden，设备前收割；manual 源由执行后 _collect_xpu 装载。
     if switches.golden_mode == "XPU" and ctx.xpu_dispatch is not None and _xpu_promote_golden(ctx, ctx.xpu_dispatch):
         return
@@ -906,7 +907,7 @@ def _resolve_manual_stores(ctx) -> bool:
         ctx.return_struct.construct(f"MANUAL_DATA_PREPARE_FAILURE: {exc}", "FAIL", None)
         _profiling_end_print(ctx.testcase, ctx.return_struct, switches=ctx.switches)
         return True
-    if not ctx.switches.no_prof and ctx.switches.manual_data_dirs:
+    if ctx.switches.manual_data_dirs and (not ctx.switches.no_prof or not ctx.switches.dump_config.dump_input):
         try:
             ctx.manual_case = resolve_manual_case(
                 ctx.testcase,
@@ -935,7 +936,7 @@ def _resolve_manual_stores(ctx) -> bool:
 def _check_dynamic_golden_source(ctx) -> bool:
     """动态槽用例的 golden 来源门：CPU 路径 -1 槽保持 None，须有插件/落盘/禁用
     兜底；input-only prepare（--no-prof 且不落 golden）豁免。"""
-    needs_dynamic_golden = not ctx.switches.no_prof or ctx.switches.dump_config.dump_golden
+    needs_dynamic_golden = not ctx.switches.no_prof or ctx.dump_case is None or ctx.switches.dump_config.dump_golden
     if (
         ctx.dyn_indexes
         and needs_dynamic_golden
@@ -981,7 +982,7 @@ def _generate_input(ctx) -> bool:
         return True
 
     ctx.prepared_inputs = None
-    if ctx.dump_case is not None and ctx.manual_case is None:
+    if ctx.dump_case is not None and ctx.switches.dump_config.dump_input:
         # 生成态数据将写入 store：先快照（设备执行可能原地改动 backing storage）
         try:
             ctx.prepared_inputs = snapshot_manual_values(
@@ -1004,7 +1005,7 @@ def _prepare_golden(ctx) -> bool:
     """golden 装载/生成（先于落盘与设备执行）：有已存真值装载（replay 优先），
     否则按模式裁决——XPU 占位、NPU 自起设备锁生成、Enable 现算。失败返回 True。"""
     promote = _needs_golden_promote(ctx.testcase, ctx.switches)
-    if ctx.switches.no_prof and not ctx.switches.dump_config.dump_golden:
+    if ctx.switches.no_prof and ctx.dump_case is not None and not ctx.switches.dump_config.dump_golden:
         return False
     if ctx.manual_case is not None and ctx.manual_case.has_goldens:
         try:
@@ -1078,14 +1079,13 @@ def _manual_data_dump(ctx) -> bool:
     """
     if not ctx.switches.no_prof and ctx.golden_outputs is None:
         return False
-    if ctx.dump_case is not None and ctx.manual_case is None:
+    if ctx.dump_case is not None:
         # golden-XPU 占位串过滤后仅落 input，与 kernel/aclnn/geir 同口径
         try:
             ctx.process_ctx.notify_status("OnWriteManualData")
-            case_dir = dump_manual_dataset(
+            dump_manual_dataset(
                 ctx.dump_case, ctx.testcase, "e2e", ctx.prepared_inputs, ctx.golden_outputs or [], ctx.switches
             )
-            logging.info(f"[{ctx.testcase.testcase_name}] manual data dumped: {case_dir}")
         except Exception as exc:
             logging.exception(f"[{ctx.testcase.testcase_name}] Manual data dump failure")
             ctx.return_struct.construct(f"MANUAL_DATA_PREPARE_FAILURE: {exc}", "FAIL", None)
@@ -1143,11 +1143,15 @@ def _dispatch_xpu(ctx):
     golden_is_xpu = ctx.switches.golden_mode == "XPU"
     need_xpu_data = _cross_check_token(ctx)
     mode = xpu_mode(ctx.switches, need_xpu_data)
-    if mode & XPU_DATA and has_manual_xpu_source(ctx.testcase, ctx.manual_case):
+    if (
+        mode & XPU_DATA
+        and not preparing_outputs_only(ctx.switches)
+        and has_manual_xpu_source(ctx.testcase, ctx.manual_case)
+    ):
         return  # manual 声明命中：不派远端；装载/升格由 _collect_xpu 设备后完成
     if not mode:
         return
-    if golden_is_xpu or not xpu_overlap_enabled():
+    if golden_is_xpu or preparing_outputs_only(ctx.switches) or not xpu_overlap_enabled():
         # golden-XPU：三方即 golden，设备前同步收割（FAIL 不空跑设备）
         ctx.process_ctx.notify_status("OnXpuProfiling")
         ctx.xpu_dispatch = XpuDispatch.ready(
@@ -1433,7 +1437,7 @@ def _collect_xpu(ctx) -> bool:
         # manual。装载留在设备后而非 _dispatch_xpu：e2e 用例 CSV 常不声明输出
         # shape/dtype，裸路径的 manual_xpu_binaries 文件无自描述，须靠
         # device_outputs 推导解析；aclnn/kernel 有声明输出槽，故可前置装载。
-        elif collection_mode & XPU_DATA:
+        elif collection_mode & XPU_DATA and not preparing_outputs_only(ctx.switches):
             manual = load_third_parties(ctx.testcase, ctx.manual_case, device_outputs=ctx.npu_results.device_outputs)
             if manual is not None:
                 ctx.process_ctx.notify_status("OnLoadManualXpu")
@@ -1478,8 +1482,7 @@ def _collect_xpu(ctx) -> bool:
 def _compare_and_finalize(ctx):
     """比对收尾：eager / graph 各形态 dump + 精度评估 + 终态屏显。"""
     if ctx.switches.no_prof:
-        # 跳过 device 执行：无设备输出可比对，dump-only 收尾
-        return _dump_only_end(ctx.testcase, ctx.return_struct, ctx.golden_outputs or [], ctx.switches)
+        return _no_prof_end(ctx.testcase, ctx.return_struct, ctx.golden_outputs or [], ctx.switches)
     # golden 为 4bit dtype 时各输出腿先对齐封装（eager + 三种图形态）
     if ctx.golden_outputs:
         for output_nps in (

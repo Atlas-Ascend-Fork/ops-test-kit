@@ -141,7 +141,7 @@ def _resolve_with_recovery(ev, spec_providers, cli_providers, label):
         try:
             providers = ev.resolve_providers(spec_providers, cli_providers)
         except RuntimeError as e:
-            logging.error("[%s] XPU resolve failed: %s", label, e)
+            logging.warning("[%s] XPU resolve failed: %s", label, e)
             return None
         _ENDPOINT_EVER_RESOLVED = True
         return providers

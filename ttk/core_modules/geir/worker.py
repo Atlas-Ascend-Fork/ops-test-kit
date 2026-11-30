@@ -41,7 +41,7 @@ from ..common.dump import (
 from ..common.logging import LOG_FILE_NAME, build_single_log_dir, default_logging_config
 from ..common.plugin import SpecResolver
 from ..common.process import DeviceLock, gate_host_memory, process_context
-from ..common.result import format_xpu_metrics
+from ..common.result import NO_PROF_DETAIL, format_xpu_metrics
 from ..common.testcase.batch import resolve_deterministic_level
 from ..common.testcase.input_data import reseed_per_testcase
 from ..common.testcase.tensor import values_match_slots
@@ -54,6 +54,7 @@ from ..common.xpu import (
     load_third_parties,
     manual_xpu_results,
     overlap_deadline_s,
+    preparing_outputs_only,
     snapshot_xpu_inputs,
     xpu_join_timeout,
     xpu_mode,
@@ -115,7 +116,7 @@ def run(
             if early is not None:
                 result = early
             elif switches.no_prof:
-                result = _manual_data_dump(testcase, switches, process_ctx, dump_case)
+                result = _manual_data_dump(testcase, switches, process_ctx, dump_case, manual_case)
             else:
                 result = None
                 for mode in _expand_modes(switches):
@@ -279,7 +280,9 @@ def _resolve_manual_stores(testcase, switches, process_ctx):
     """
     if switches.no_prof:
         try:
-            return None, None, manual_data_dump_case(testcase, switches), None
+            dump_case = manual_data_dump_case(testcase, switches)
+            inputs = resolve_manual_case(testcase, "geir", switches)
+            return inputs, None, dump_case, None
         except Exception as exc:
             logging.exception("Manual data dump store failure")
             return None, None, None, _manual_data_failure("MANUAL_DATA_PREPARE_FAILURE", exc)
@@ -320,7 +323,18 @@ def _resolve_manual_stores(testcase, switches, process_ctx):
     return manual_case, stored_goldens, None, None
 
 
-def _manual_data_dump(testcase, switches, process_ctx, dump_case) -> GeirReturnStructure:
+def _prepare_manual_inputs(testcase, manual_case, save_inputs):
+    if manual_case is None:
+        gen_input(testcase)
+    else:
+        gen_input(testcase, stored_inputs=manual_case.inputs)
+    _reconcile_inputs(testcase)
+    if save_inputs:
+        return snapshot_manual_values(list(_iter_flat_values(testcase.input_arrays or ())), "input")
+    return None
+
+
+def _manual_data_dump(testcase, switches, process_ctx, dump_case, manual_case=None) -> GeirReturnStructure:
     """--no-prof：输入 → 快照 → 判据/golden（Promote 遵从）→ store 落盘。
 
     数据集（输入+golden）与图模式（const/dynamic × binary）无关，单遍落盘；
@@ -329,36 +343,36 @@ def _manual_data_dump(testcase, switches, process_ctx, dump_case) -> GeirReturnS
     """
     try:
         process_ctx.notify_status("OnGenerateInput")
-        gen_input(testcase)
-        _reconcile_inputs(testcase)
-        input_snapshot = snapshot_manual_values(list(_iter_flat_values(testcase.input_arrays or ())), "input")
+        input_snapshot = _prepare_manual_inputs(testcase, manual_case, switches.dump_config.dump_input)
         tol_state = _resolve_tolerance(testcase, switches)
+        xpu = None
+        if preparing_outputs_only(switches):
+            xpu = _dispatch_xpu(testcase, switches, process_ctx, manual_case, tol_state.need_3party)
         write_goldens = switches.dump_config.dump_golden
         if tol_state.golden_is_xpu:
             # 对齐 kernel：三方 golden 无可落盘，占位后由 dump_manual_dataset
             # 的占位串过滤仅落 input（no-prof + XPU 合法组合）。NPU 不在此路径
             # （no-prof × dump_golden 已被 bridge 拒绝）
             testcase.golden_arrays = ["GOLDEN_FAILURE"]
-        elif write_goldens:
+        elif write_goldens or dump_case is None:
             process_ctx.notify_status("OnGenerateGolden")
             _prepare_golden(testcase, tol_state.golden_is_xpu)
-        if dump_case is None:
-            raise ValueError("no manual-data output directory configured")
-        process_ctx.notify_status("OnWriteManualData")
-        case_dir = dump_manual_dataset(
-            dump_case,
-            testcase,
-            "geir",
-            input_snapshot,
-            testcase.golden_arrays if write_goldens else (),
-            switches,
-        )
+        if dump_case is not None:
+            process_ctx.notify_status("OnWriteManualData")
+            dump_manual_dataset(
+                dump_case,
+                testcase,
+                "geir",
+                input_snapshot,
+                testcase.golden_arrays if write_goldens else (),
+                switches,
+            )
     except Exception as exc:
         logging.exception("GEIR manual-data dump failure")
         return _manual_data_failure("MANUAL_DATA_PREPARE_FAILURE", exc)
-    logging.info("[%s] manual GEIR data dumped: %s", testcase.testcase_name, case_dir)
     # 跳过 device 执行（图编译/图执行跳过），远端三方采集照常
-    xpu = _dispatch_xpu(testcase, switches, process_ctx, None, tol_state.need_3party)
+    if xpu is None:
+        xpu = _dispatch_xpu(testcase, switches, process_ctx, None, tol_state.need_3party)
     if tol_state.golden_is_xpu:
         early = _xpu_promote_golden(testcase, xpu)
         if early is not None:
@@ -366,8 +380,8 @@ def _manual_data_dump(testcase, switches, process_ctx, dump_case) -> GeirReturnS
     _third_parties, xpu_results = _collect_xpu(testcase, switches, xpu, dump_case)
     result = GeirReturnStructure()
     result.xpu_metrics = format_xpu_metrics(xpu_results) if xpu_results else {}
-    result.precision = "MANUAL_DATA_PREPARED"
-    result.precision_status = "MANUAL_DATA_PREPARED"
+    result.precision = NO_PROF_DETAIL
+    result.precision_status = "PASS"
     result.passed = True
     return result
 
@@ -393,16 +407,7 @@ def _run_profile(
     process_ctx.notify_status("OnGenerateInput")
     testcase.device_id = dev_id
 
-    if manual_case is not None:
-        gen_input(testcase, stored_inputs=manual_case.inputs)  # 输入段：存储输入恢复
-    else:
-        gen_input(testcase)  # 输入段：输入生成（同 kernel 模式）
-    _reconcile_inputs(testcase)  # 输入段后对账（结构 fail-fast + 字节 advisory）
-
-    input_snapshot = None
-    if dump_case is not None and manual_case is None:
-        # 生成态数据将写入 store：先快照（图执行可能原地改动 backing storage）
-        input_snapshot = snapshot_manual_values(list(_iter_flat_values(testcase.input_arrays or ())), "input")
+    input_snapshot = _prepare_manual_inputs(testcase, manual_case, dump_case is not None and manual_case is None)
 
     process_ctx.notify_status("OnResolveTolerance")
     tol_state = _resolve_tolerance(testcase, switches)  # 判据解析
@@ -635,7 +640,7 @@ def _dispatch_xpu(testcase, switches, process_ctx, manual_case, need_3party) -> 
     """
     golden_is_xpu = switches.golden_mode == "XPU"
     mode = xpu_mode(switches, need_3party)
-    if mode & XPU_DATA:
+    if mode & XPU_DATA and not preparing_outputs_only(switches):
         # DATA 位（cross_check / golden-XPU / --dump xpu）才走 manual 源短路
         manual = load_third_parties(testcase, manual_case)
         if manual is not None:
@@ -643,7 +648,7 @@ def _dispatch_xpu(testcase, switches, process_ctx, manual_case, need_3party) -> 
             return XpuDispatch.ready((manual, manual_xpu_results(), MANUAL_XPU_PROVIDER))
     if not mode:
         return XpuDispatch.ready((None, None, None))
-    if golden_is_xpu or not xpu_overlap_enabled():
+    if golden_is_xpu or preparing_outputs_only(switches) or not xpu_overlap_enabled():
         process_ctx.notify_status("OnXpuProfiling")
         return XpuDispatch.ready(_collect_xpu_remote(testcase, switches, need_3party))
     # 重叠：主线程派生+快照（防图执行原地改写 backing storage vs 线程序列化读竞争）

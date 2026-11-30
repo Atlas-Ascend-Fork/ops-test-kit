@@ -77,10 +77,11 @@ syntax:
   --dump-on-fail      dump everything when the precision check fails
 
 interplay:
-  with --no-prof, dump direction becomes manual-data output: --dump in
-  (kernel additionally requires golden, i.e. --dump in,golden) writes a
-  restorable dataset; only one --manual-data-dirs directory is allowed.
-  --dump in,golden requires CPU golden generation (--golden-mode Enable).
+  with --no-prof, in starts a new manual dataset (kernel: in,golden).
+  Without in, golden and xpu refresh only the requested outputs. Reuse
+  saved inputs in the requested --dump-format, or generate from the
+  testcase when none are saved. Golden uses Enable/Promote; xpu writes
+  third-party outputs separately. --golden-mode XPU is not a refresh option.
   Unknown tokens fail fast at startup.""",
     },
     "golden-mode": {
@@ -184,9 +185,9 @@ load direction (default, running on device):
 
 dump direction (with --no-prof):
   --no-prof stops before device execution and writes a restorable
-  dataset to the given directory (at most one). Requires --dump in
-  (kernel: exactly --dump in,golden). Default directory: manual_data/
-  under the plugin root (or cwd without --plugin).
+  dataset to one directory. Without in, refresh golden and/or xpu;
+  reuse saved inputs, rejecting a mismatched --dump-format.
+  Default: manual_data/ under the plugin root (or cwd without --plugin).
 
 interplay:
   --no-prof cannot be combined with --backend npusim (the simulator
@@ -199,16 +200,19 @@ applies to: kernel / geir / aclnn / e2e
 
 suppresses the main execution (kernel: dynamic/const/binary modes;
 geir: the GE graph compile + execute; aclnn: the aclnn call; e2e: the
-framework API) while input/golden generation and dumping still run.
+framework API). Without --dump, generate inputs and golden without
+writing data or contacting XPU.
 
 typical pairing:
   --no-prof --dump in,golden        write a restorable manual dataset
-  --manual-data-dirs DIR            ... to an explicit directory
+  --no-prof --dump golden           refresh CPU Golden from saved inputs or the testcase
+  --no-prof --dump xpu              collect fresh XPU outputs via the endpoint
+  --no-prof --dump golden,xpu       refresh both, writing them to separate files
+  --manual-data-dirs DIR            select the case data root
 
 interplay:
   incompatible with --backend npusim;
-  with --dump in (kernel: in,golden) this becomes the manual-data
-  output workflow; --dump-format must be restorable (bin/npy/pt).""",
+  --dump-format must be restorable (bin/npy/pt).""",
     },
     "xpu-perf": {
         "title": "--xpu-perf — third-party performance collection",

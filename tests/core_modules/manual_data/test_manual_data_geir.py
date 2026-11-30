@@ -126,7 +126,8 @@ def test_geir_no_prof_dumps_and_skips_compile_execute(monkeypatch, tmp_path):
 
     result = geir_worker.run(case, {}, {}, 0)
 
-    assert result.precision_status == "MANUAL_DATA_PREPARED"
+    assert result.precision == "NO_PROF"
+    assert result.precision_status == "PASS"
     assert result.passed is True
     loaded = ManualDataStore(tmp_path).load_case(case, "geir")
     np.testing.assert_array_equal(loaded.inputs[0], original_input)
@@ -171,7 +172,8 @@ def test_geir_no_prof_xpu_golden_writes_input_only(monkeypatch, tmp_path):
     result = geir_worker.run(case, {}, {}, 0)
 
     assert result.passed is True
-    assert result.precision_status == "MANUAL_DATA_PREPARED"
+    assert result.precision == "NO_PROF"
+    assert result.precision_status == "PASS"
     loaded = ManualDataStore(tmp_path).load_case(case, "geir", require_goldens=False)
     np.testing.assert_array_equal(loaded.inputs[0], original_input)
     assert loaded.inputs[1] is None

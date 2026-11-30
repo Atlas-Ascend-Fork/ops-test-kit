@@ -284,7 +284,7 @@ class InstanceBase(metaclass=ABCMeta):
         if self.switches.validate_only:
             self._validate_only()
             return
-        self.detect_device_count()
+        self._resolve_device_count()
         if self.switches.device_count <= 0:
             raise RuntimeError(f"Device count is invalid: {self.switches.device_count}")
         logging.info(f"Device Count: {self.switches.device_count}")
@@ -945,14 +945,14 @@ class InstanceBase(metaclass=ABCMeta):
         endpoints; writes health state to TTK_XPU_HEALTH_PATH.
         """
         try:
-            from ttk.remote import get_tenant_id, is_remote_configured
+            from ttk.remote import get_tenant_id, is_remote_configured, no_prof_without_dump
             from ttk.remote.config import get_remote_config
             from ttk.remote.heartbeat import heartbeat_loop
             from ttk.remote.heartbeat_manager import HeartbeatManager
         except ImportError:
             return  # ttk.remote not available
 
-        if not is_remote_configured():
+        if no_prof_without_dump(self.switches) or not is_remote_configured():
             return
 
         config = get_remote_config()
@@ -1131,6 +1131,14 @@ class InstanceBase(metaclass=ABCMeta):
 
     # ═══ 设备锁与建池前置 ═══
 
+    def _resolve_device_count(self):
+        if self.switches.no_prof:
+            # One host-only group for preparation; --pc still controls its parallelism.
+            self.switches.device_count = 1
+            self.switches.device_blacklist = ()
+        else:
+            self.detect_device_count()
+
     def _prepare_device_locks(self):
         # TODO: device-id not start from 0 to max-count in docker.
         # Prepare device locks
@@ -1154,10 +1162,12 @@ class InstanceBase(metaclass=ABCMeta):
 
         语义分开：`--dev N` 是数量上限，物理卡不足时压缩到实际卡数（告警留痕）；
         `--devices` 的点名/正选 ID 是显式请求，越界物理卡数按配置错误启动即报错。
-        容错边界：模型/仿真/编译态不依赖真卡；DSMI 探测失败或探得 0 卡
+        容错边界：模型/仿真/编译态和 no-prof 不依赖真卡；DSMI 探测失败或探得 0 卡
         （无驱动容器、远端执行）时跳过——只在"本机确有卡且确实不够"时处理。
         """
         if not self.switches.mode.is_online_board():
+            return
+        if getattr(self.switches, "no_prof", False):
             return
         if getattr(self.switches, "compile_only", False) or getattr(self.switches, "backend", None) == "npusim":
             return
@@ -1212,7 +1222,7 @@ class InstanceBase(metaclass=ABCMeta):
             return ()
         if getattr(self.switches, "force_cpu", False):
             return ()
-        if self.switches.no_prof and self.switches.manual_data_dirs:
+        if self.switches.no_prof:
             return ()
         states = DSMIInterface().get_device_health_states(device_ids)
         if states is None:
@@ -1589,7 +1599,7 @@ class InstanceBase(metaclass=ABCMeta):
                             self.task_keeper.insert(t)
                         return
                     break
-                if task.device_ids:
+                if task.device_ids and not self.switches.no_prof:
                     # CSV 单值 pin：device_ids=[d] 固定路由到 d 的设备组
                     pinned = self.process_groups.get(task.device_ids[0])
                     if pinned is None or pinned.pool != task.pool:

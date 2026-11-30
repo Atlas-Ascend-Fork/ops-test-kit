@@ -52,10 +52,11 @@ from ..common.invoke import Invoke
 from ..common.logging import build_single_log_dir, default_logging_config
 from ..common.plugin import SpecResolver
 from ..common.process import DeviceLock, MultiDeviceLock, gate_host_memory, process_context
-from ..common.result import format_xpu_metrics
+from ..common.result import NO_PROF_DETAIL, format_xpu_metrics
 from ..common.testcase.batch import resolve_deterministic_level
 from ..common.testcase.input_data import reseed_per_testcase
 from ..common.testcase.tensor import make_storage_view
+from ..common.xpu import preparing_outputs_only
 from .compare import Comparator
 from .execute import execute_on_device
 from .golden import GoldenGenerator
@@ -364,6 +365,8 @@ def _prepare_golden(
     execution; replay load failure → FAIL 行 early_result。Multi-device
     cases keep golden after execution (see the multi-device branch below).
     """
+    if preparing_outputs_only(switches) and not switches.dump_config.dump_golden:
+        return None
     try:
         if not (is_multi_device and device_ids):
             if manual_case is not None and manual_case.has_goldens:
@@ -423,10 +426,10 @@ def _return_row(context, process_ctx, compare_result):
     return return_structure
 
 
-def _dump_only_end(context, process_ctx, xpu_results=None):
-    """dump-only（--no-prof）数据落盘完成后的提前结束（MANUAL_DATA_PREPARED）。"""
+def _no_prof_end(context, process_ctx, xpu_results=None):
+    """不上板的成功收尾，不做精度比对。"""
     context.xpu_metrics = format_xpu_metrics(xpu_results) if xpu_results else {}
-    compare_result = ApiComparisonResult(None).set("MANUAL_DATA_PREPARED", "PASS")
+    compare_result = ApiComparisonResult(None).set(NO_PROF_DETAIL, "PASS")
     return _return_row(context, process_ctx, compare_result)
 
 
@@ -487,7 +490,7 @@ def _resolve_manual_stores(context: TestcaseAclnn, switches, process_ctx, dump_c
 
     返回 (manual_case, dump_case, early_result)；early_result 非 None = 提前结束。
     """
-    if switches.no_prof or not switches.manual_data_dirs:
+    if not switches.manual_data_dirs or (switches.no_prof and switches.dump_config.dump_input):
         return None, dump_case, None
     try:
         manual_case = resolve_manual_case(
@@ -539,7 +542,7 @@ def _generate_input(context, process_ctx, manual_case, dump_case, dev_id, is_mul
 
     prepared_inputs = None
     prepared_scalars = None
-    if dump_case is not None and manual_case is None:
+    if dump_case is not None and get_global_storage().dump_config.dump_input:
         # 生成态数据将写入 store：先快照（设备执行可能原地改动 backing storage）
         try:
             prepared_inputs = snapshot_manual_values(context.np_storages, "input")
@@ -645,7 +648,6 @@ def _manual_data_dump(
     switches,
     process_ctx,
     dump_case,
-    manual_case,
     prepared_inputs,
     prepared_scalars,
 ):
@@ -658,12 +660,12 @@ def _manual_data_dump(
     收尾——不上板但仍走远端三方采集，dump-only 收尾由 _finalize 统一承担
     （多卡 + no-prof 已在 _check_preconditions 拒绝）。返回值非 None = 提前结束。
     """
-    if not (dump_case is not None and manual_case is None and prepared_inputs is not None):
+    if dump_case is None:
         return None
     goldens = context.golden_tensors or ()
     try:
         process_ctx.notify_status("OnWriteManualData")
-        case_dir = dump_manual_dataset(
+        dump_manual_dataset(
             dump_case,
             context,
             "aclnn",
@@ -672,7 +674,6 @@ def _manual_data_dump(
             switches,
             scalars=prepared_scalars,
         )
-        logging.info(f"[{context.testcase_name}] manual data dumped: {case_dir}")
     except Exception as exc:
         logging.exception("Manual data dump failure")
         return early_end(context, f"MANUAL_DATA_PREPARE_FAILURE: {exc}")
@@ -717,7 +718,7 @@ def _dispatch_xpu(context, switches, process_ctx, need_3party, manual_case=None)
 
     golden_is_xpu = switches.golden_mode == "XPU"
     mode = xpu_mode(switches, need_3party)
-    if mode & XPU_DATA:
+    if mode & XPU_DATA and not preparing_outputs_only(switches):
         # DATA 位（cross_check / golden-XPU / --dump xpu）才走 manual 源短路
         manual = load_third_parties(context, manual_case)
         if manual is not None:
@@ -725,7 +726,7 @@ def _dispatch_xpu(context, switches, process_ctx, need_3party, manual_case=None)
             return XpuDispatch.ready((manual, manual_xpu_results(), MANUAL_XPU_PROVIDER))
     if not mode:
         return XpuDispatch.ready((None, None, None))
-    if golden_is_xpu or not xpu_overlap_enabled():
+    if golden_is_xpu or preparing_outputs_only(switches) or not xpu_overlap_enabled():
         process_ctx.notify_status("OnXpuProfiling")
         return XpuDispatch.ready(
             _collect_xpu_remote(context, switches, need_3party, _aclnn_xpu_derived(context, need_3party=need_3party))
@@ -884,6 +885,9 @@ def _run_profile(
 
     # ═══ Tolerance standards + golden, ahead of device execution ═══
     tol_state = _resolve_tolerance(context, switches)
+    xpu = None
+    if preparing_outputs_only(switches):
+        xpu = _dispatch_xpu(context, switches, process_ctx, tol_state.need_3party, manual_case)
     early_result = _prepare_golden(
         context,
         process_ctx,
@@ -910,7 +914,6 @@ def _run_profile(
         switches,
         process_ctx,
         dump_case,
-        manual_case,
         prepared_inputs,
         prepared_scalars,
     )
@@ -919,7 +922,8 @@ def _run_profile(
 
     # ═══ XPU 三方 dispatch（NPU 执行期重叠；golden-XPU/降级形态为内联同步）═══
     golden_is_xpu = switches.golden_mode == "XPU"
-    xpu = _dispatch_xpu(context, switches, process_ctx, tol_state.need_3party, manual_case)
+    if xpu is None:
+        xpu = _dispatch_xpu(context, switches, process_ctx, tol_state.need_3party, manual_case)
     if golden_is_xpu:
         # golden-XPU：三方即 golden，设备前收割（FAIL 不空跑设备——对齐 kernel/geir）
         early_result = _xpu_promote_golden(context, xpu, process_ctx)
@@ -943,7 +947,7 @@ def _finalize(context, switches, process_ctx, xpu, dump_case, standards, is_mult
         # 无设备输出可比对，收割远端三方（落 xpu 槽位）后 dump-only 收尾；
         # --xpu-perf 的指标随返回行回传（对齐 kernel/geir/e2e）
         _third_parties, xpu_results = _collect_xpu(context, switches, xpu, dump_case)
-        return _dump_only_end(context, process_ctx, xpu_results)
+        return _no_prof_end(context, process_ctx, xpu_results)
 
     if context.prof_result.failed():
         xpu.discard()

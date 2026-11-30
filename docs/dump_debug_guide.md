@@ -35,7 +35,7 @@
 | `full` | 以上全部（含 XPU） | 各阶段分别保存 |
 | `xpu` | 远端 XPU 返回的第三方输出 | XPU dispatch 成功后 |
 
-可逗号组合（`--dump in,golden`）；未配置远端 XPU 时 `xpu` 位自动跳过。
+可逗号组合（`--dump in,golden`）；未配置远端 XPU 时 `xpu` 报错。
 
 ### 2. Dump 格式
 
@@ -170,9 +170,10 @@ python3 -m ttk kernel -i cases.csv -t add_01 --dump full --dump-format npy --see
 
 | 约束 | 说明 |
 |------|------|
-| `--manual-data-dirs`（不带 `--no-prof`） | load 方向；禁止 `--validate` 与 `--golden-mode Disable`（Promote/XPU/NPU 可用：回放装载已存 golden 优先），E2E 禁止 `--backend cpu`，Kernel 禁止 `--compile-only` |
-| `--no-prof --dump in[,golden]` | dump 方向；要求 `--dump-format` 为 bin/npy/pt；Kernel 需精确 `--dump in,golden` |
-| `--no-prof --dump in[,golden],xpu` | 跳过 device 执行、远端三方采集照常：`xpu` 位触发远端采集，三方槽位与 input/golden 同落 manual-data 数据集（四通路） |
-| `--dump xpu` | 需远端 XPU 配置，未配置时自动跳过不报错 |
+| `--manual-data-dirs`（不带 `--no-prof`） | 回放已有数据。不能与 `--validate`、`--golden-mode Disable`、E2E 的 `--backend cpu` 或 Kernel 的 `--compile-only` 同用。 |
+| `--no-prof` | 生成输入和 CPU Golden，Kernel 仍编译；不执行被测算子，不保存数据，不连 XPU。 |
+| `--no-prof --dump in[,golden][,xpu]` | 按用例表重建数据；Kernel 必须带 `golden`。 |
+| `--no-prof --dump golden`、`xpu` 或 `golden,xpu` | 有旧输入就用，没有才按用例表生成。 |
 
-所有通路（Kernel / ACLNN / GEIR / E2E）均支持 `--dump` 与 `--dump-on-fail`；`--dump xpu` 各通路可用（E2E 的 onnx 除外：无远端分发通道，告警后跳过）。
+所有通路（Kernel / ACLNN / GEIR / E2E）均支持 `--dump` 与 `--dump-on-fail`。
+E2E 的 ONNX 用例不支持远端 XPU：选择性制备 XPU（不带 `in`）报 `ONNX_XPU_UNSUPPORTED`；普通 dump 和含 `in` 的制备告警后跳过 XPU。

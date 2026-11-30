@@ -18,6 +18,22 @@ DATA = 0b01  # return remote xpu outputs
 PERF = 0b10  # collect performance
 
 
+def preparing_outputs_only(switches) -> bool:
+    cfg = getattr(switches, "dump_config", None)
+    return bool(
+        getattr(switches, "no_prof", False)
+        and not getattr(cfg, "dump_input", False)
+        and (getattr(cfg, "dump_golden", False) or getattr(cfg, "dump_xpu", False))
+    )
+
+
+def no_prof_without_dump(switches) -> bool:
+    cfg = getattr(switches, "dump_config", None)
+    return getattr(switches, "no_prof", False) and not any(
+        getattr(cfg, role, False) for role in ("dump_input", "dump_golden", "dump_xpu", "dump_output")
+    )
+
+
 def xpu_mode(switches, need_xpu_data: bool) -> int:
     """三方采集模式位：xpu_perf→PERF；DATA 位由 switches 级需求（--golden-mode
     XPU / --dump xpu）与调用方 per-case 判据 need_xpu_data（cross_check）共同置位。
@@ -25,15 +41,15 @@ def xpu_mode(switches, need_xpu_data: bool) -> int:
     正本在协议层（client/dispatcher 与 xpu_mode 消费方共享）；
     ttk.core_modules.common.xpu re-export 供 worker 侧统一导入。
     """
+    if no_prof_without_dump(switches):
+        return 0
     mode = 0
     if getattr(switches, "xpu_perf", False):
         mode |= PERF
     dump_config = getattr(switches, "dump_config", None)
     if (
-        need_xpu_data
-        or getattr(switches, "golden_mode", None) == "XPU"
-        or (dump_config is not None and getattr(dump_config, "dump_xpu", False))
-    ):
+        not preparing_outputs_only(switches) and (need_xpu_data or getattr(switches, "golden_mode", None) == "XPU")
+    ) or (dump_config is not None and getattr(dump_config, "dump_xpu", False)):
         mode |= DATA
     return mode
 

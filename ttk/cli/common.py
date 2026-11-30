@@ -168,8 +168,7 @@ def _add_run_args(parser):
         "--no-prof",
         dest="no_prof",
         action="store_true",
-        help="Skip on-device execution (no profiling); remote XPU third-party collection still runs. "
-        "With --dump in,golden writes a restorable dataset",
+        help="Skip on-device execution. Without --dump, run on the host without saving data or contacting XPU.",
     )
     group.add_argument("--plugin", metavar="PATH", help="External plugin path for customized golden/inputs")
     group.add_argument(
@@ -260,8 +259,9 @@ def normalize_xpu_options(sw):
     third-party collection: missing remote config (ttk.conf.yaml / --config)
     is a configuration error and raises (fail fast instead of degrading every
     case to GOLDEN_FAILURE after a full run).
-    --dump xpu (explicit or via full) follows the data: disabled with a
-    warning when no remote is configured — nothing to dump, nothing written.
+    An output-only --no-prof --dump xpu also requires remote config.
+    Ordinary dumps and preparations including input warn and skip XPU
+    when no remote is configured.
     """
     if getattr(sw, "xpu_perf", False) and not is_remote_configured():
         raise RuntimeError("--xpu-perf requires remote XPU config (ttk.conf.yaml or --config), but none is configured.")
@@ -271,5 +271,7 @@ def normalize_xpu_options(sw):
         )
     dump_config = getattr(sw, "dump_config", None)
     if getattr(dump_config, "dump_xpu", False) and not is_remote_configured():
+        if getattr(sw, "no_prof", False) and not dump_config.dump_input:
+            raise RuntimeError("--no-prof --dump xpu requires remote XPU config (ttk.conf.yaml or --config)")
         logging.warning("--dump xpu: no remote XPU config (ttk.conf.yaml or --config); XPU output dump skipped")
         dump_config.dump_xpu = False

@@ -13,7 +13,7 @@ from ttk.cli.bridge import (
     configure_manual_data,
     run_with_switches,
 )
-from ttk.cli.common import add_common_args, add_perf_args, normalize_xpu_options
+from ttk.cli.common import add_common_args, add_perf_args
 from ttk.cli.device import add_device_args, add_device_control_args
 from ttk.cli.sim_args import add_sim_args, apply_sim_args
 
@@ -119,5 +119,4 @@ def _handle_e2e(args):
     # Must run before configure_manual_data: rejects --no-prof + --backend npusim.
     apply_sim_args(sw, args)
     configure_manual_data(sw, args, "e2e")
-    normalize_xpu_options(sw)
     run_with_switches(sw)
