@@ -1,6 +1,6 @@
 # E2E 通路示例用例
 
-按框架分文件：`torch_cases.csv`（torch/torch_npu，24 例）、`tf_cases.csv`（TensorFlow，14 例）与 `onnx_cases.csv`（ONNX，7 例），每条用例的 `remark` 列即测试项。同一 CSV 不得混用不同框架 API（onnx 与 torch/tf 的执行环境互斥，torch 与 tf 亦不能同一进程加载）。
+按框架分文件：`torch_cases.csv`（torch/torch_npu，25 例）、`tf_cases.csv`（TensorFlow，14 例）与 `onnx_cases.csv`（ONNX，7 例），每条用例的 `remark` 列即测试项。同一 CSV 不得混用不同框架 API（onnx 与 torch/tf 的执行环境互斥，torch 与 tf 亦不能同一进程加载）。
 
 > 较新 dtype/算子用例（fp8 族、`causal_conv1d_fn_basic`、`add_bool` 等）的通过依赖本地 CANN 版本的算子支持面，不支持时的预期错误签名见上级 [README 的 CANN 版本配套说明](../README.md)。
 
@@ -30,6 +30,7 @@ CSV 以 `api_name` 声明被测 API（`torch.*` / `torch.nn.functional.*` / `tor
 | `relu_inp` | `torch.Tensor.relu_` 原地方法（自动 `output_tensor_indexes=(0,)`） |
 | `npu_gelu_f16` | NPU 专属算子 + `golden_api` 指定 CPU 基准（CPU golden 用 `F.gelu`，实测 f16 最大偏差 ~6e-5） |
 | `causal_conv1d_fn_basic` | `torch.ops` 扩展命名空间 + 整型索引输入混排；`golden_api=disable`（无 CPU 基准，只验证执行，结果 SKIP、比对列 SUPPRESSED）；aclnn 约束 dim∈[64,16384]；需部署配套 cann-ops-transformer 算子包，加载其 C++ 扩展依赖系统 `ninja` |
+| `foreach_min_scalar_f32` | `torch._foreach_minimum` TensorList foreach（5 张量变 shape）+ Scalar 标量属性（f32 代表例）；`golden_api=disable`（aten `_foreach_minimum.Scalar` 首参名 self 与图模式 kwargs 隐式 self 冲突，无 CPU 基准，执行验证为主）；ST 图模式专项：`-c --aclgraph --eager=false` 双图腿（`run_e2e_torch.sh foreach`）；源自 issue126 foreach combo 用例 |
 
 要点：
 

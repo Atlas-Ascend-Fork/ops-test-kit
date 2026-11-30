@@ -4,7 +4,7 @@
 
 ```bash
 A=examples/case_store/aclnn
-# 全量（25 例）
+# 全量（26 例 = 25 例常规精度 + foreach 执行验证）
 python3 -m ttk aclnn -i $A/cases.csv --plugin $A/golden.py
 ```
 
@@ -80,6 +80,16 @@ python3 -m ttk aclnn -i $A/cases.csv --plugin $A/golden.py \
 
 ```bash
 python3 -m ttk aclnn -i $A/cases.csv --plugin $A/golden.py -t convolution_fp16
+```
+
+## foreach 原位置零（执行验证）
+
+| 用例 | 测试项 |
+|---|---|
+| `aclnnForeachZeroInplace_L1_139` | foreach 原位置零：TensorList 12 张量变 shape 原地写零（`output_tensor_indexes=(0,)` + `output_inplace_indexes=(0,)`，参数名非 `*Ref` 不触发自动识别，须显式声明）；无 CPU 基准（执行验证为主：`--golden-mode Disable` 跳过比对，判据=Performance 数据，状态记 SKIP）；fp16 值域 (-2,2)；源自 L1_139 |
+
+```bash
+python3 -m ttk aclnn -i $A/cases.csv -t aclnnForeachZeroInplace_L1_139 --golden-mode Disable
 ```
 
 dtype 覆盖：float16 / float32 / float64 / bfloat16 / int8 / int16 / int32 / int64 / uint8 / bool / complex64。

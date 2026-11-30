@@ -12,7 +12,8 @@
 #
 # 模式约定：全部用例统一 -d false 关闭动态编译（CST+BIN 双模式，mixed 判据）；
 #           requant_float8 单列专用判据 --compare requant（mixed 对该例数据相关不稳）；
-#           matmul_v3 为 perf-only（--golden-mode Disable，判据=Performance 数据）。
+#           matmul_v3 为 perf-only（--golden-mode Disable，判据=Performance 数据）；
+#           reduce_min 精度比对已恢复（CANN B046 算子 bug 在当前基线不复现，npusim 双模式 100% PASS）。
 #
 # 用法:
 #   ./run_kernel.sh               # 全量 = 其余 17 例 + matmul_v3（统一 -d false 双模式）
@@ -46,19 +47,21 @@ G_REQUANT="requant_float8"
 G_MATMUL="matmul_v3_optional_inputs"
 G_REDUCE_MIN="reduce_min_valuedepend"
 # 全量①的 15 例常规精度清单（= basic + structure + shape_unknown + lowbit）；
-# requant / matmul_v3 / reduce_min 各自单列：requant 需专用判据，matmul_v3 与 reduce_min 为 perf-only
+# requant / matmul_v3 / reduce_min 各自单列：requant 需专用判据，matmul_v3 为 perf-only，
+# reduce_min 精度比对已恢复（随全量④回归常规 mixed/binary_equal 判据）
 G_GOLDEN15="$G_BASIC,$G_STRUCTURE,$G_SHAPE_UNKNOWN,$G_LOWBIT"
 
 usage_groups() {
     cat <<'EOF'
 分组（按测试项分类，与 examples/case_store/kernel/README.md 分组一致）:
-  full           全量 = 16 例常规精度 + requant（--compare requant）+ matmul_v3
-                 （统一 -d false，CST+BIN 双模式）【默认】
+  full           全量 = 16 例常规精度（含 reduce_min 精度比对）+ requant（--compare requant）
+                 + matmul_v3 perf-only（统一 -d false，CST+BIN 双模式）【默认】
   basic          基础精度链路（add/abs，8 例）                        -d false -c -b release
-  structure      结构特性（TensorList/ValueDepend/常量输出，4 例）     -d false -c -b release
+  structure      结构特性（TensorList/常量输出，3 例；reduce_min 已单列 reduce-min）     -d false -c -b release
   shape-unknown  shape-unknown 输出（non_zero，1 例）                  -d false -c -b release
   lowbit-quant   低比特 dtype 与量化判据（3 例）                       -d false -c -b release
   requant        requant 量化判据（requant_float8，1 例）              --compare requant
+  reduce-min     ReduceMin 精度比对（ValueDepend，1 例；比对已恢复）    -d false -c -b release
   matmul-v3      MatMulV3 perf-only（1 例；--golden-mode Disable 跳过比对，
                  判据=Performance 数据，状态记 SKIP）                 -d false -c -b release --golden-mode Disable
 EOF
@@ -91,8 +94,8 @@ case "$GROUP" in
             "$PY" -m ttk kernel -i "$CASES" --plugin "$K/golden.py" -t "$G_REQUANT" --compare requant -d false -c -b release "${EXTRA[@]}"
         run_step "Kernel 全量③：matmul_v3（perf-only：--golden-mode Disable 跳过比对，判据=Performance 数据）" \
             "$PY" -m ttk kernel -i "$CASES" --plugin "$K/golden.py" -t "$G_MATMUL" -d false -c -b release --golden-mode Disable "${EXTRA[@]}"
-        run_step "Kernel 全量④：reduce_min_valuedepend（perf-only：CANN B046 算子 bug 期间绕过精度比对）" \
-            "$PY" -m ttk kernel -i "$CASES" --plugin "$K/golden.py" -t "$G_REDUCE_MIN" -d false -c -b release --golden-mode Disable "${EXTRA[@]}"
+        run_step "Kernel 全量④：reduce_min_valuedepend（ValueDepend 结构用例；精度比对已恢复——CANN B046 算子 bug 在当前基线不复现）" \
+            "$PY" -m ttk kernel -i "$CASES" --plugin "$K/golden.py" -t "$G_REDUCE_MIN" -d false -c -b release "${EXTRA[@]}"
         ;;
     basic)
         run_step "Kernel 基础精度链路（8 例）" \
@@ -113,6 +116,10 @@ case "$GROUP" in
     requant)
         run_step "Kernel requant 量化判据（1 例）" \
             "$PY" -m ttk kernel -i "$CASES" --plugin "$K/golden.py" -t "$G_REQUANT" --compare requant -d false -c -b release "${EXTRA[@]}"
+        ;;
+    reduce-min)
+        run_step "Kernel ReduceMin 精度比对（1 例；比对已恢复）" \
+            "$PY" -m ttk kernel -i "$CASES" --plugin "$K/golden.py" -t "$G_REDUCE_MIN" -d false -c -b release "${EXTRA[@]}"
         ;;
     matmul-v3)
         run_step "Kernel MatMulV3 perf-only（仅 -b -c；--golden-mode Disable，判据=Performance 数据）" \

@@ -8,7 +8,7 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 
 # =============================================================================
-# run_e2e_torch.sh —— E2E torch 通路（examples/case_store/e2e/torch_cases.csv，24 例）
+# run_e2e_torch.sh —— E2E torch 通路（examples/case_store/e2e/torch_cases.csv，25 例）
 #
 # 关键环境：解释器（默认 /usr/bin/python3，export TORCH_PY 可覆盖）
 #           + PYTHONPATH=$PYENV_CI
@@ -17,7 +17,7 @@
 #           ~/.local 提供 en-dtypes（pad_fp8_e8m0）与 ninja（causal_conv1d 扩展）。
 #
 # 用法:
-#   ./run_e2e_torch.sh             # 全量（24 例，仅 eager）
+#   ./run_e2e_torch.sh             # 全量（25 例，仅 eager）
 #   ./run_e2e_torch.sh <分组>      # 只跑指定分组（--list 查看分组）
 #   ./run_e2e_torch.sh --list      # 列出全部分组
 #   ./run_e2e_torch.sh --dry-run   # 只打印命令不执行
@@ -52,11 +52,12 @@ G_DTYPE="add_f16,add_bf16,add_int32,add_int8,add_int16,add_int64,add_uint8,add_b
 G_FP8="pad_fp8_e5m2,pad_fp8_e4m3,pad_fp8_e8m0"
 G_LAYOUT="add_out,add_strided_view,cat_tensorlist,relu_inp"
 G_NPU_EXT="npu_gelu_f16,causal_conv1d_fn_basic"
+G_FOREACH="foreach_min_scalar_f32"
 
 usage_groups() {
     cat <<'EOF'
 分组（按测试项分类，与 examples/case_store/e2e/README.md torch 段分组一致）:
-  full           全量（24 例，仅 eager）【默认】
+  full           全量（25 例，仅 eager）【默认】
   basic          基础链路（双输入+属性/值域定制/广播/单输入/functional API，5 例）
   dtype          dtype 覆盖（f16/bf16/int 族/bool/f64/complex64，10 例）
   fp8            低比特 fp8 族常量填充（e8m0 依赖 en-dtypes，3 例）
@@ -64,6 +65,9 @@ usage_groups() {
   npu-ext        NPU 专属与扩展命名空间（npu_gelu 用 golden_api 指定 CPU 基准；
                  causal_conv1d 为 CSV golden_api=disable，判据=Performance
                  数据，状态记 SKIP，2 例）
+  foreach        foreach_minimum 图模式专项（TensorList 5 张量 + Scalar 标量，
+                 1 例 f32；CSV golden_api=disable 无 CPU 基准，执行验证为主；
+                 按设计以 -c --aclgraph --eager=false 双图腿执行，状态记 SKIP）
 EOF
 }
 
@@ -91,7 +95,7 @@ cd "$REPO_ROOT" || die "无法进入仓库根目录: $REPO_ROOT"
 # ---- 分发 ----
 case "$GROUP" in
     full|"")
-        run_step "E2E torch 全量（24 例，仅 eager）" \
+        run_step "E2E torch 全量（25 例，仅 eager）" \
             "$PY" -m ttk e2e -i "$CASES" "${EXTRA[@]}"
         ;;
     basic)
@@ -113,6 +117,10 @@ case "$GROUP" in
     npu-ext)
         run_step "E2E torch NPU 专属与扩展（2 例；causal_conv1d 为 CSV golden_api=disable，判据=Performance 数据，状态记 SKIP）" \
             "$PY" -m ttk e2e -i "$CASES" -t "$G_NPU_EXT" "${EXTRA[@]}"
+        ;;
+    foreach)
+        run_step "E2E torch foreach_minimum 图模式专项（1 例；-c --aclgraph --eager=false 双图腿，golden_api=disable 判据=执行验证，状态记 SKIP）" \
+            "$PY" -m ttk e2e -i "$CASES" -t "$G_FOREACH" -c --aclgraph --eager=false "${EXTRA[@]}"
         ;;
     *)
         echo "[ERROR] 未知分组: $GROUP" >&2

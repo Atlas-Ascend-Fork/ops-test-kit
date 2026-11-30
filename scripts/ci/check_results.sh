@@ -43,9 +43,10 @@ PY3="$(command -v python3 || echo /usr/bin/python3)"
 #   期望=SKIP 时，列出的 MODE 行（如 CST/BIN/DYN/EAGER）必须有数值型性能
 EXPECTED_SPEC='
 kernel:matmul_v3_optional_inputs SKIP CST BIN
-kernel:reduce_min_valuedepend SKIP CST BIN
 geir:scatter_list_perf_only SKIP CST_BIN
 e2e-torch:causal_conv1d_fn_basic SKIP EAGER
+aclnn:aclnnForeachZeroInplace_L1_139 SKIP API
+e2e-torch:foreach_min_scalar_f32 SKIP
 e2e-tf:tf_matmul SKIP EAGER
 '
 
@@ -173,8 +174,12 @@ for pw in "${SELECTED[@]}"; do
 
         spec="$(spec_lookup "$key")"
         if [ -n "$spec" ]; then
-            expected="$(awk '{print $1}' <<< "$spec")"
-            read -r -a perf_modes <<< "$(cut -d' ' -f2- <<< "$spec")"
+            # word-split 解析：首词=期望状态，其余=perf 模式清单；
+            # 无模式条目（如 "<key> SKIP"）perf_modes 为空——cut -f2- 对无分隔符
+            # 行会输出整行，把状态名误当模式名（smoke 实测踩坑），故弃用。
+            read -r -a spec_words <<< "$spec"
+            expected="${spec_words[0]}"
+            perf_modes=("${spec_words[@]:1}")
         else
             expected="PASS"
             perf_modes=()
