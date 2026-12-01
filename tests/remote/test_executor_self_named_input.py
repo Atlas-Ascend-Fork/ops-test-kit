@@ -63,3 +63,60 @@ def test_invoke_delivers_self_named_input():
     assert executor._function_param_names(inspect.signature(real)) == ["self", "out"]
     merged = {"self": "S", "other": "O", "alpha": 2.0}
     assert executor._ordered_values(["self", "other", "alpha"], merged, {"alpha": 2.0}) == ["S", "O"]
+
+
+def test_invoke_delivers_self_second_input_dual_channel():
+    """self 名输入在第二位的双输入场景（aclnnSoftplusBackward 形态）：
+    双通道取参（kwargs 按名 / args 按输入序）的类形态插件须收齐两个输入。"""
+
+    class GoldenLike:
+        def __init__(self, beta=1.0, threshold=20.0, **kwargs):
+            self.beta, self.threshold = beta, threshold
+
+        def __call__(self, *args, **kwargs):
+            go = kwargs.get("gradOutput", args[0] if args else None)
+            x = next(
+                (kwargs[k] for k in ("self", "self_t", "features") if k in kwargs),
+                args[1] if len(args) > 1 else None,
+            )
+            if go is None or x is None:
+                raise ValueError("missing softplus reference inputs")
+            return [go + x]
+
+    t_go = torch.tensor([1.0])
+    t_x = torch.tensor([2.0])
+    out = executor._invoke(
+        GoldenLike,
+        named={"gradOutput": t_go, "self": t_x},
+        attrs={"beta": 3, "threshold": -6},
+        provider="torch",
+        device_id="cpu",
+        use_device=False,
+        param_order=["gradOutput", "self", "beta", "threshold"],
+    )
+    assert out[0].tolist() == [3.0]
+
+
+def test_invoke_inputs_positional_attrs_keyword_only():
+    """位置通道仅承载输入、attrs 只走 kwargs：转发形适配器（*args/**kwargs
+    原样转发）不与下游同名形参撞 multiple values。"""
+
+    def target(gradOutput, self, beta=1.0, threshold=20.0):
+        return (gradOutput, self, beta, threshold)
+
+    class Forwarder:
+        def __call__(self, *args, **kwargs):
+            return target(*args, **kwargs)
+
+    t_go = torch.tensor([1.0])
+    t_x = torch.tensor([2.0])
+    out = executor._invoke(
+        Forwarder,
+        named={"gradOutput": t_go, "self": t_x},
+        attrs={"beta": 3, "threshold": -6},
+        provider="torch",
+        device_id="cpu",
+        use_device=False,
+        param_order=["gradOutput", "self", "beta", "threshold"],
+    )
+    assert out == (t_go, t_x, 3, -6)

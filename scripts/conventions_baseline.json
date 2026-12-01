@@ -206,7 +206,7 @@
       "PLR0913": 2
     },
     "ttk/core_modules/framework_api/testcase.py": {
-      "C901": 1
+      "C901": 2
     },
     "ttk/core_modules/framework_api/tf/__init__.py": {
       "PLR0913": 2

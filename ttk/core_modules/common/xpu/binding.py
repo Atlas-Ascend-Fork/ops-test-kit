@@ -53,8 +53,19 @@ def _self_kwarg_conflicts(func) -> bool:
     return not inspect.isfunction(func) or _self_is_instance_slot(func)
 
 
-def bind_params(func, name_to_value: dict, device: Optional[str] = None, warn_leftover: bool = True) -> tuple:
+def bind_params(
+    func,
+    name_to_value: dict,
+    device: Optional[str] = None,
+    warn_leftover: bool = True,
+    positional_keys: Optional[set] = None,
+) -> tuple:
     """Bind a name->value map onto ``func``'s signature BY PARAMETER NAME.
+
+    ``positional_keys`` 圈定位置通道条目（输入 schema 名集合，None = 全部
+    leftover 可位置送达，兼容平铺池调用）：命中的条目按池序走 ``*args``，
+    其余（attrs 标量等）仅经 ``**kwargs`` 按名送达，两车道互不重复——
+    转发形适配器不会与下游同名形参撞 multiple values。
 
     Returns ``(args, kwargs)``. Each declared param (except an unbound-
     ``__init__`` instance slot / VAR) is resolved by:
@@ -70,10 +81,16 @@ def bind_params(func, name_to_value: dict, device: Optional[str] = None, warn_le
     from the pool like any name; only an unbound ``__init__``'s ``self`` (the
     instance slot, filled by ``cls(*args)``) is skipped.
     ``*args`` collects unconsumed entries (in insertion order) as positional
-    args; with ``**kwargs`` present, non-``self`` leftovers go to ``**kwargs``
-    instead (no double-feeding). A pool entry named ``self`` (an input whose
-    schema name is literally ``self``, e.g. aclnnReal's only input) is
-    delivered positionally via ``*args``; it goes through ``**kwargs`` only for
+    args; with ``**kwargs`` also present, non-``self`` leftovers are
+    delivered on both channels (positionally in pool order AND by keyword —
+    adapters may fetch inputs by name or by input order). A ``self``
+    parameter is a REAL API param name for plain functions (aten
+    convention, e.g. ``torch._foreach_addcmul(self, tensor1, ...)``) and
+    binds from the pool like any name; only an unbound ``__init__``'s
+    ``self`` (the instance slot, filled by ``cls(*args)``) is skipped. A
+    pool entry named ``self`` (an input whose schema name is literally
+    ``self``, e.g. aclnnReal's only input) is delivered positionally via
+    ``*args`` in its pool-order slot; it goes through ``**kwargs`` only for
     plain functions (no instance slot to collide with), never for bound
     methods / unbound ``__init__``. ``warn_leftover`` controls whether
     unconsumed/undeliverable entries log a warning (default True).
@@ -122,10 +139,8 @@ def bind_params(func, name_to_value: dict, device: Optional[str] = None, warn_le
                 f"(not in inputs/attrs, no default)"
             )
     leftover = {k: v for k, v in name_to_value.items() if k not in consumed}
-    if has_var_positional and not has_var_keyword:
-        # 仅 *args：全部 leftover（含 self 名输入）按插入序整体位置送达
-        args.extend(leftover.values())
-        return tuple(args), kwargs
+    if has_var_positional:
+        return _deliver_var_positional(leftover, args, kwargs, has_var_keyword, positional_keys)
     unset = object()
     self_value = leftover.pop("self", unset)
     if leftover:
@@ -134,17 +149,39 @@ def bind_params(func, name_to_value: dict, device: Optional[str] = None, warn_le
         elif warn_leftover:
             logging.warning("bind_params: unconsumed pool entries %s", sorted(leftover))
     if self_value is not unset:
-        if has_var_positional:
-            # *args + **kwargs 并存：self 只走 *args——bound 方法的 self= 关键字
-            # 会与实例位冲突（multiple values for argument 'self'）
-            args.append(self_value)
-        elif has_var_keyword and not _self_kwarg_conflicts(func):
+        if has_var_keyword and not _self_kwarg_conflicts(func):
             kwargs["self"] = self_value
         elif warn_leftover:
             logging.warning(
                 "bind_params: pool entry 'self' undeliverable to %s (no *args; **kwargs collides with the instance slot)",
                 getattr(func, "__name__", func),
             )
+    return tuple(args), kwargs
+
+
+def _deliver_var_positional(leftover, args, kwargs, has_var_keyword, positional_keys):
+    """``*args`` 签名的 leftover 通道分发（bind_params 子步骤）。
+
+    位置通道仅承载输入条目（positional_keys 圈定输入名，None=全部，兼容
+    平铺池调用），按池序送达（param_order 重排后即 C header 输入序，
+    self 名输入留原位，args[0]=第一输入）。attrs 标量不进位置通道：
+    无 param_order 时池序 attrs 先行会错占 args[0]，转发形适配器
+    （*args/**kwargs 原样转发）还会与下游同名形参撞 multiple values；
+    attrs 走 **kwargs 按名（无 kwargs 通道的仅 *args 签名尾随位置送达，
+    否则丢失）。self= 与实例位冲突，self 名输入仅位置送达。
+    """
+    if positional_keys is None:
+        args.extend(leftover.values())
+        rest = {k: v for k, v in leftover.items() if k != "self"}
+    else:
+        args.extend(v for k, v in leftover.items() if k in positional_keys)
+        if not has_var_keyword:
+            # 仅 *args：attrs 没有关键字车道，尾随位置送达
+            args.extend(v for k, v in leftover.items() if k not in positional_keys)
+            return tuple(args), kwargs
+        rest = {k: v for k, v in leftover.items() if k not in positional_keys and k != "self"}
+    if has_var_keyword:
+        kwargs.update(rest)
     return tuple(args), kwargs
 
 
@@ -173,11 +210,17 @@ def invoke_third_party(func, named: dict, attrs: dict, device, param_order: Opti
             inst = func()
         else:
             try:
-                init_args, init_kwargs = bind_params(func.__init__, merged, device=device, warn_leftover=False)
+                init_args, init_kwargs = bind_params(
+                    func.__init__,
+                    merged,
+                    device=device,
+                    warn_leftover=False,
+                    positional_keys=set(named or {}),
+                )
             except UnknownParamError:
                 init_args, init_kwargs = (), {}
             inst = func(*init_args, **init_kwargs)
-        call_args, call_kwargs = bind_params(inst.__call__, merged, device=device)
+        call_args, call_kwargs = bind_params(inst.__call__, merged, device=device, positional_keys=set(named or {}))
         return inst(*call_args, **call_kwargs)
-    args, kwargs = bind_params(func, merged, device=device)
+    args, kwargs = bind_params(func, merged, device=device, positional_keys=set(named or {}))
     return func(*args, **kwargs)

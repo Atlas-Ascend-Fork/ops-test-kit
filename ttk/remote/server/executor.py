@@ -545,7 +545,7 @@ def _bind(func, named, attrs, device, warn_leftover=True, param_order=None):
             if k not in ordered:
                 ordered[k] = v
         merged = ordered
-    return bind_params(func, merged, device=device, warn_leftover=warn_leftover)
+    return bind_params(func, merged, device=device, warn_leftover=warn_leftover, positional_keys=set(named or {}))
 
 
 def _invoke(callable_fn, named, attrs, provider, device_id, use_device, profile=None, param_order=None):

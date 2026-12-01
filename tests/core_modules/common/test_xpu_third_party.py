@@ -239,6 +239,92 @@ class TestBindParamsSelfNamedInput:
 
         assert invoke_third_party(RealLike, named={"self": "T"}, attrs={}, device=None) == ["real(T)"]
 
+    @staticmethod
+    def test_self_second_input_dual_channel_delivery():
+        """self 名输入非首位（如 aclnnSoftplusBackward: gradOutput/self）：
+        leftover 按池序整体位置送达（self 留在原位）。positional_keys 圈定
+        输入名时位置通道仅承载输入（attrs 只走 kwargs，两车道不重复）；
+        None 为兼容路径（平铺池全量位置 + 非 self 按名双喂）。"""
+        from ttk.core_modules.common.xpu import bind_params, invoke_third_party
+
+        class GoldenLike:
+            def __call__(self, *args, **kwargs):
+                go = kwargs.get("gradOutput", args[0] if args else None)
+                x = next(
+                    (kwargs[k] for k in ("self", "self_t", "features") if k in kwargs),
+                    args[1] if len(args) > 1 else None,
+                )
+                if go is None or x is None:
+                    raise ValueError("missing softplus reference inputs")
+                return [f"{go}|{x}"]
+
+        bound = GoldenLike().__call__
+        pool = {"gradOutput": "GO", "self": "X", "beta": 3, "threshold": -6}
+        # 兼容路径（positional_keys=None）：全量池序位置 + 非 self 按名双喂
+        args, kwargs = bind_params(bound, pool)
+        assert args == ("GO", "X", 3, -6)
+        assert kwargs == {"gradOutput": "GO", "beta": 3, "threshold": -6}
+        assert bound(*args, **kwargs) == ["GO|X"]
+        # 输入圈定：输入按池序位置送达（self 在原位 args[1]），attrs 只走 kwargs
+        args, kwargs = bind_params(bound, pool, positional_keys={"gradOutput", "self"})
+        assert args == ("GO", "X")
+        assert kwargs == {"beta": 3, "threshold": -6}
+        assert bound(*args, **kwargs) == ["GO|X"]
+
+        # invoke_third_party 类形态（内部按 named 圈定输入），param_order = C header 序
+        assert invoke_third_party(
+            GoldenLike,
+            named={"gradOutput": "GO", "self": "X"},
+            attrs={"beta": 3, "threshold": -6},
+            device=None,
+            param_order=["gradOutput", "self", "beta", "threshold"],
+        ) == ["GO|X"]
+
+    @staticmethod
+    def test_positional_channel_inputs_only():
+        """位置通道仅承载输入条目：attrs 标量不进 args——无 param_order 时
+        池序 attrs 先行会错占 args[0]（按序取参把属性当输入）；转发形适配器
+        （*args/**kwargs 原样转发）同键不再双通道，不与下游同名形参撞
+        multiple values。"""
+        from ttk.core_modules.common.xpu import invoke_third_party
+
+        class OrderBased:
+            def __call__(self, *args, **kwargs):
+                return list(args)
+
+        # 无 param_order：merged 为 attrs 先、named 后，位置通道仍输入先行
+        assert invoke_third_party(
+            OrderBased,
+            named={"gradOutput": "T1", "self": "T2"},
+            attrs={"beta": 3, "threshold": -6},
+            device=None,
+        ) == ["T1", "T2"]
+
+        def target(gradOutput, self, beta=1.0, threshold=20.0):
+            return (gradOutput, self, beta, threshold)
+
+        class Forwarder:
+            def __call__(self, *args, **kwargs):
+                return target(*args, **kwargs)
+
+        assert invoke_third_party(
+            Forwarder,
+            named={"gradOutput": 1.0, "self": 2.0},
+            attrs={"beta": 3, "threshold": -6},
+            device=None,
+            param_order=["gradOutput", "self", "beta", "threshold"],
+        ) == (1.0, 2.0, 3, -6)
+
+        def unary(x):
+            return x * 2
+
+        class FwdUnary:
+            def __call__(self, *args, **kwargs):
+                return unary(*args, **kwargs)
+
+        # 单输入（非 self 名）转发：输入只走位置，不重复进 kwargs
+        assert invoke_third_party(FwdUnary, named={"x": 5}, attrs={}, device=None) == 10
+
 
 # ══════════════════════════════════════════════════════════════════════════
 # XPU/NPU 执行重叠（XpuDispatch 句柄 / 快照契约 / deadline 补偿 / 总闸）
