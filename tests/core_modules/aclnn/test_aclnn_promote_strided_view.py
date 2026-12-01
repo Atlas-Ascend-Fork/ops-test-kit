@@ -29,6 +29,7 @@ views, empty views, 0-dim tensors, scalar promotion and mode gating.
 import types
 
 import numpy
+import pytest
 import torch
 
 from ttk.core_modules.aclnn.golden import GoldenGenerator
@@ -155,6 +156,37 @@ def test_promote_bfloat16_strided_view():
         assert tuple(promoted.stride()) == (2, 1)
         assert _storage_numel(promoted) == 8
         assert torch.equal(promoted, view.to(torch.float32))
+
+
+def test_promote_hifloat8_numpy_strided_view_keeps_geometry_and_tail():
+    """numpy 载体 strided 视图（存储>视图/非零偏移，as_strided 经 DummyArray 挂载）：
+    整存储 astype 升精度并按原元素几何重建——视图值与独立预言（fp32 常量源按同
+    几何切片，不经过被测 promote 路径）一致、元素步长保持、视图外尾块存活。"""
+    en_dtypes = pytest.importorskip("en_dtypes")
+    ver = tuple(int(x) for x in en_dtypes.__version__.split(".")[:3])
+    if ver < (0, 0, 4):
+        pytest.skip(f"en-dtypes >= 0.0.4 required for hifloat8, got {en_dtypes.__version__}")
+    src32 = numpy.arange(16, dtype=numpy.float32) * 0.25
+    storage = src32.astype(en_dtypes.hifloat8)
+    # 前提：所选常量 hifloat8 可精确表示（编码往返无损），非断言被测路径
+    assert numpy.array_equal(storage.astype(numpy.float32), src32)
+    view = numpy.lib.stride_tricks.as_strided(storage.ravel()[2:], shape=(4,), strides=(3 * storage.itemsize,))
+    ctx = _Ctx((view,), ("hifloat8",))
+    with _generator(ctx)._golden_mode():
+        promoted = ctx.tensors[0]
+        assert str(promoted.dtype) == "float32"
+        assert promoted.shape == (4,)
+        # 元素几何保持：步长仍为 3 个目标元素（字节步长按目标字宽放大）
+        assert promoted.strides == (3 * promoted.dtype.itemsize,)
+        # 视图值与独立预言一致：fp32 源按 offset=2、stride=3 直接切片
+        assert numpy.array_equal(promoted, src32[2:12:3])
+        # 视图外尾块存活：整存储解码值与 fp32 源一致
+        base = promoted
+        while getattr(base, "base", None) is not None:
+            base = base.base
+        assert base.shape == (16,)
+        assert numpy.array_equal(base, src32)
+    assert ctx.tensors[0] is view, "promoted tensors leaked out of the context"
 
 
 def test_promote_float32_to_float64_strided_view():

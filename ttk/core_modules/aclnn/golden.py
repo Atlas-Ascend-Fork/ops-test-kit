@@ -30,7 +30,6 @@ from ...utilities import (
     acl_to_torch_dtype,
     camel_to_snake,
     get,
-    is_torch_native_dtype,
     resolve_numpy_dtypes,
     str_to_torch_dtype,
 )
@@ -79,6 +78,37 @@ def _promote_tensor(t, tgt_dt):
         promoted = whole.to(tgt_dt)
         return promoted.as_strided(tuple(t.shape), t.stride(), t.storage_offset())
     return t.to(tgt_dt)
+
+
+def _promote_numpy(t, tgt):
+    """numpy 数组提升：对齐 _promote_tensor 的同款契约——strided 视图（存储>视图/
+    非零 offset/非连续，如 numpy 通道 make_storage_view 切出的 NZ 类逻辑视图）整
+    存储逐元素 astype 并按原视图几何重建，视图外的分形尾块数据在 cast 后存活；
+    自持存储的普通数组直接 astype（astype 仅拷贝逻辑视图，会丢视图几何与尾块）。
+
+    视图几何按元素计数随整存储逐元素对应而保留：目标恒为 numpy 内建 dtype
+    （DTYPE_PROMOTE_MAP 目标域），重建不涉第三方 dtype 的 as_strided 兼容问题；
+    根存储非连续时无指针-元素对应关系，退化为视图内 astype（aclnn 通道存储
+    恒为 C 连续新分配，该分支仅作防御）。"""
+    import numpy as np
+
+    # base 属性链走到根存储（as_strided 结果经由 DummyArray 持有者挂载原数组）
+    storage = t
+    while getattr(storage, "base", None) is not None:
+        storage = storage.base
+    if storage is t or not storage.flags["C_CONTIGUOUS"]:
+        return t.astype(tgt)
+    src_item = t.dtype.itemsize
+    byte_off = t.__array_interface__["data"][0] - storage.__array_interface__["data"][0]
+    elem_strides = tuple(s // src_item for s in t.strides)
+    promoted = storage.astype(tgt)
+    tgt_item = promoted.dtype.itemsize
+    base = promoted.ravel()
+    if byte_off:
+        base = base[byte_off // src_item :]
+    return np.lib.stride_tricks.as_strided(
+        base, shape=tuple(t.shape), strides=tuple(s * tgt_item for s in elem_strides)
+    )
 
 
 def _upload_tensor(t, device):
@@ -431,8 +461,11 @@ class GoldenGenerator:
         Pure output slots (ctx.pure_output_indexes) are NOT promoted: they are
         result containers whose dtype is the CSV/API-declared output dtype, not
         operands of the golden computation.
-        If source dtype is non-torch-native but target is (cross-boundary), raises
-        NotImplementedError (numpy<->torch conversion not yet implemented).
+        Carrier assumption (locked by test_aclnn_input_carrier_uniformity):
+        input generation normalizes every non-None flat slot to a single carrier
+        per case — torch.Tensor when all declared dtypes are torch-native,
+        numpy ndarray otherwise — so each promote branch below sees exactly the
+        carrier it was written for; no pre-check is needed at the entry.
         Bare generator (no @contextlib.contextmanager) — _golden_mode uses yield from."""
         import torch
 
@@ -445,16 +478,6 @@ class GoldenGenerator:
         if not (any(t_need) or any(s_need)):
             yield
             return
-        # scenario-2 guard
-        guard_dtypes = [d for i, d in enumerate(t_dtypes) if i not in pure_outputs] + s_dtypes
-        for d in guard_dtypes:
-            if d in DTYPE_PROMOTE_MAP:
-                tgt = DTYPE_PROMOTE_MAP[d]
-                if not is_torch_native_dtype(d) and is_torch_native_dtype(tgt):
-                    raise NotImplementedError(
-                        f"ACLNN promote crosses torch native boundary {d}->{tgt}: "
-                        f"numpy<->torch conversion not implemented"
-                    )
         # backup nested attrs (flat caches go through invalidate, not backup)
         bak = (ctx.tensors, ctx.tensor_dtypes, ctx.scalars, ctx.scalar_dtypes)
         try:
@@ -467,7 +490,11 @@ class GoldenGenerator:
                     if isinstance(t, torch.Tensor):
                         flat_t[i] = _promote_tensor(t, str_to_torch_dtype(tgt))
                     else:
-                        flat_t[i] = t.astype(tgt)
+                        # numpy 载体：astype 一步解码升精度（hifloat8 等非原生低比特
+                        # 类型的值在目标 dtype 中全部精确可表示），全程不经过 torch；
+                        # strided 视图经 _promote_numpy 整存储提升并重建几何，分形
+                        # 尾块存活（对齐 torch 侧 _promote_tensor 契约）。
+                        flat_t[i] = _promote_numpy(t, tgt)
                     new_t_dtypes[i] = tgt
             dist = ctx.tensor_list_dist
             ctx.tensors = tuple(nest_by_distribution(flat_t, dist))
