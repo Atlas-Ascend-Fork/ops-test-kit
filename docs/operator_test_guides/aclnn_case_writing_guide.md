@@ -38,7 +38,7 @@
 | 字段 | 是否必填 | 默认值 | 说明 |
 |------|---------|--------|------|
 | `output_tensor_indexes` | 否 | *(自动)* | 输出张量索引。缺省按参数名自动识别（以 `Ref`/`Out`/`Output` 等结尾），无匹配时取末位张量 |
-| `output_inplace_indexes` | 否 | `()` | 原地输出索引，`*Ref` 参数自动识别，无需手填 |
+| `output_inplace_indexes` | 否 | `()` | 原地输出索引，`*Ref` 参数自动识别，无需手动填写 |
 
 ## 三、属性与标量
 
@@ -49,7 +49,7 @@
 | `scalar_data_ranges` | 否 | `((None, None),)` | 标量数据范围 `(min, max)`，None 时 [-2, 2]。标量默认随机生成，也可在 `attributes` 中定值 |
 
 > [!TIP]
-> 只需调整随机数据范围时，不用写插件，直接设置 CSV 的 `input_data_ranges`。需要自定义输入生成时，在 Spec 中定义 `customize_inputs`，契约见[TestSpec 规范](../reference/test_spec.md)。
+> 仅调整随机数据范围时无需插件，直接设置 CSV 的 `input_data_ranges`；需自定义输入生成时，在 Spec 中定义 `customize_inputs`，契约见[TestSpec 规范](../reference/test_spec.md)。
 
 ## 四、可选字段
 

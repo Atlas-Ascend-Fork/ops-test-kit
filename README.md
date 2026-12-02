@@ -35,10 +35,9 @@ TTK（ops Test Tool Kit）是 [CANN](https://hiascend.com/software/cann) 算子�
 
 ## 🛠️ 环境准备
 
-- 安装 CANN 环境：[昇腾社区](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/850alpha001/softwareinst/instg/instg_quick.html)
+- 安装 [CANN 环境](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/850alpha001/softwareinst/instg/instg_quick.html)
 - Python 3.8+
-- 工具链：Kernel 需 `make`、GEIR 需 `g++`、ACLNN/E2E 需 `torch`/`torch_npu`；自定义算子需算子包。详见各通路指南
-- E2E onnx 无需 torch/tensorflow，依赖 `onnx`/`ml-dtypes` 包与 CANN `atc`，详见 [E2E 算子测试指南](./docs/operator_test_guides/e2e_test_guide.md)
+- 各通路工具链与算子包要求见对应指南「一、环境准备」：[Kernel](./docs/operator_test_guides/kernel_test_guide.md) · [GEIR](./docs/operator_test_guides/geir_test_guide.md) · [ACLNN](./docs/operator_test_guides/aclnn_test_guide.md) · [E2E](./docs/operator_test_guides/e2e_test_guide.md)
 
 ```shell
 git clone https://gitcode.com/cann/ops-test-kit.git
@@ -48,7 +47,7 @@ pip install -r requirements.txt
 
 ## 🚀 快速开始
 
-在仓库目录下，通过 CSV 定义测试用例（格式见[用例生成](./docs/test_case_generation_guide.md)），一条命令批量运行：
+在仓库目录下，通过 CSV 定义测试用例（格式见[用例生成](./docs/test_case_generation_guide.md)），一条命令批量运行；示例用例说明见 [examples 用例说明](./examples/case_store/README.md)：
 
 ```shell
 # 查看设备信息

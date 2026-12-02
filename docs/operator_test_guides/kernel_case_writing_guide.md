@@ -20,7 +20,7 @@ Kernel 用例由[公共字段](../test_case_generation_guide.md)加上本文的�
 
 | 字段 | 是否必填 | 默认值 | 说明 |
 |------|---------|--------|------|
-| `op_name` | **是** | *(无)* | 算子名称，写算子信息库中的下划线格式名；信息库未收录时把驼峰名转下划线即可，如 `add`、`mat_mul_v3` |
+| `op_name` | **是** | *(无)* | 算子名称，写算子信息库中的下划线格式名；信息库未收录时将驼峰名转为下划线格式，如 `add`、`mat_mul_v3` |
 
 ## 二、输入输出
 
@@ -32,7 +32,7 @@ Kernel 用例由[公共字段](../test_case_generation_guide.md)加上本文的�
 | `output_dtypes` | **是** | *(无)* | 输出 dtype，支持广播 |
 
 - **TensorList**：算子信息库中该参数标为动态个数（DYNAMIC）时，即使只有 1 个张量也必须用嵌套格式。
-- **动态 shape**：框架自动把正数维度替换为 `-1`，无需手工改写 `input_shapes`。
+- **动态 shape**：框架自动把正数维度替换为 `-1`，无需手动改写 `input_shapes`。
 
 ## 三、格式与回退
 
@@ -88,7 +88,7 @@ Kernel 用例由[公共字段](../test_case_generation_guide.md)加上本文的�
 | `non_zero_shape_unknown` | 输出 shape 由输入取值决定（数据相关动态输出） | `output_shape_unknown_indexes` |
 | `zeros_like_constant` | 输出与输入同 shape 的零填充（无输入数据依赖） | `output_shapes` 跟随 `input_shapes` |
 | `pad_float8` / `pad_float4` | 低比特 dtype：float8_e5m2 / float4_e2m1（通用算子 Pad） | `input_dtypes`；fp4 时尾轴 padFront 须偶数 |
-| `quant_int8` / `requant_float8` | 量化比对演示：int8 默认 `binary_equal`，float8 建议 `--compare requant` | `attributes`（dst_type） |
+| `quant_int8` / `requant_float8` | 量化比对：int8 默认 `binary_equal`，float8 建议 `--compare requant` | `attributes`（dst_type） |
 | `matmul_v3_optional_inputs` | 矩乘可选输入（bias/offset_w 以 None 占位）+ `transpose_x1/x2` | `attributes`、可选输入 None 占位 |
 
 示例覆盖 dtype：float16 / float32 / bfloat16 / int8 / int16 / int32 / int64 / complex64 / float8_e5m2 / float4_e2m1。

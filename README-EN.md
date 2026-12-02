@@ -37,8 +37,7 @@ TTK (ops Test Tool Kit) is a batch operator testing framework in the [CANN](http
 
 - Install CANN: [Ascend Community](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/850alpha001/softwareinst/instg/instg_quick.html)
 - Python 3.8+
-- Toolchains: `make` (Kernel), `g++` (GEIR), `torch`/`torch_npu` (ACLNN/E2E); custom operators need the operator package. See the per-path guides
-- The E2E onnx domain needs no torch/tensorflow: it requires the `onnx` package and the CANN `atc` compiler — see the [E2E Operator Test Guide](./docs/operator_test_guides/e2e_test_guide.md)
+- Per-path toolchain and operator package requirements: see the environment preparation ("一、环境准备") section of each guide — [Kernel](./docs/operator_test_guides/kernel_test_guide.md) · [GEIR](./docs/operator_test_guides/geir_test_guide.md) · [ACLNN](./docs/operator_test_guides/aclnn_test_guide.md) · [E2E](./docs/operator_test_guides/e2e_test_guide.md)
 
 ```shell
 git clone https://gitcode.com/cann/ops-test-kit.git
@@ -48,7 +47,7 @@ pip install -r requirements.txt
 
 ## 🚀 Quick Start
 
-Run from the repository directory. Define test cases in a CSV file (see [Test Case Generation](./docs/test_case_generation_guide.md)) and run them in one command:
+Run from the repository directory. Define test cases in a CSV file (see [Test Case Generation](./docs/test_case_generation_guide.md)) and run them in one command; for the example cases see the [examples case notes](./examples/case_store/README.md):
 
 ```shell
 # Show device info

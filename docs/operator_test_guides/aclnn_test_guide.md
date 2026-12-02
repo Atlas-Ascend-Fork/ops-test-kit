@@ -31,24 +31,25 @@ source /usr/local/Ascend/cann/set_env.sh
 
 测试自定义算子时先完成编译部署，.run 包名为 `cann-ops-xxx-custom_linux-${arch}.run`（如 `cann-ops-math-custom_linux-x86_64.run`）：
 
-**默认路径安装**
+**默认路径安装**（需先 source 上述 CANN 环境变量，安装到 `${ASCEND_OPP_PATH}/vendors/` 下）
 
 ```shell
 bash cann-ops-xxx-custom_linux-${arch}.run
 ```
 
-需先 source 上述 CANN 环境变量。安装到 `${ASCEND_OPP_PATH}/vendors/` 下。
-
-**指定路径安装**
+**指定路径安装**（安装到 `${install_path}/vendors/${vendor_name}/` 下）
 
 ```shell
 bash cann-ops-xxx-custom_linux-${arch}.run --install-path=${install_path}
+source ${install_path}/vendors/${vendor_name}/bin/set_env.bash    # 使算子包生效
 ```
 
-安装到 `${install_path}/vendors/${vendor_name}/` 下，需执行 `source ${install_path}/vendors/${vendor_name}/bin/set_env.bash` 使算子包生效。
-
 > [!TIP]
-> 未安装直接使用解压目录时，手动执行 `export ASCEND_CUSTOM_OPP_PATH="${算子包路径}"`。
+> 未安装直接使用解压目录时，手动执行：
+
+```shell
+export ASCEND_CUSTOM_OPP_PATH="${算子包路径}"
+```
 
 ### 3. 安装 TTK 并检查
 
@@ -56,14 +57,14 @@ bash cann-ops-xxx-custom_linux-${arch}.run --install-path=${install_path}
 git clone https://gitcode.com/cann/ops-test-kit.git
 cd ops-test-kit
 pip install -r requirements.txt
+pip3 install torch   # ACLNN 通路输入生成/Golden 依赖，不在 requirements.txt 中
+
+# 检查设备信息
+python3 -m ttk info
 ```
 
 > [!IMPORTANT]
-> ACLNN 通路的输入生成与 Golden 计算依赖 `torch`（不在 `requirements.txt` 中，`pip3 install torch` 安装；使用 `npu_preprocess` 钩子或多卡 HCCL 用例时还需 `torch_npu`）。
-
-```shell
-python3 -m ttk info
-```
+> 使用 `npu_preprocess` 钩子或多卡 HCCL 用例时还需 `torch_npu`。
 
 确认设备信息正常后再执行测试。
 
@@ -92,8 +93,7 @@ python3 -m ttk aclnn -i results.csv --rerun=precision_status:10 -o recheck.csv
 读取CSV → 生成输入张量/标量 → 生成 Golden（CPU）→ 调用 aclnn* C API → 精度比对 → 输出结果
 ```
 
-> [!NOTE]
-> 精度比对方法详见[精度比对方法](../reference/precision_comparison.md)，Dump 调试详见[Dump 数据调试](../dump_debug_guide.md)。
+精度比对方法详见[精度比对方法](../reference/precision_comparison.md)。
 
 ## 三、性能测试
 
@@ -110,7 +110,7 @@ python3 -m ttk aclnn -i cases.csv --run=5          # 执行次数（默认板端
 | `--run` | | 执行次数 | 板端 3 次 |
 | `--warmup` | | Profiling 前预热 | 开启 |
 | `--task-prof` | | 任务级 Profiling 采集开关 | 开启 |
-| `--no-prof` | | 跳过本地 device 执行与 Profiling；生成输入/Golden 并落盘，按配置保留远端三方采集（离线数据准备） | 关闭 |
+| `--no-prof` | | 跳过本地执行与 Profiling，生成输入/Golden 落盘并按配置保留远端三方采集（离线数据准备） | 关闭 |
 
 ACLNN 无模式专属选项，其余参数（用例筛选/设备并行/精度控制/结果输出）见[任务执行](../task_execution_guide.md)。
 
@@ -128,7 +128,13 @@ python3 -m ttk aclnn -i cases.csv --devices=0   # 指定使用卡 0
 python3 -m ttk aclnn -i cases.csv --seed 42     # 固定随机种子（可复现）
 ```
 
-Dump 调试详见[Dump 数据调试](../dump_debug_guide.md)。
+| 参数 | 说明 | 默认值 |
+|------|------|--------|
+| `-t` | 指定用例名（逗号分隔），只跑选定用例 | 无 |
+| `--seed` | 固定随机种子，同一 CSV 连跑两次输入/Golden 逐位一致 | 随机 |
+| `--validate` | 仅校验用例格式，不执行编译、输入生成、Golden 等流程 | 关闭 |
+| `--dump` | Dump 数据：`full`/`in`/`out`/`golden`/`xpu` 可逗号组合，详见 [Dump 数据调试](../dump_debug_guide.md) | 关闭 |
+| `--rerun` | 重跑失败项，值语法 `COLUMNS[:N]`（`N` 为复检轮数） | 无 |
 
 ## 六、常用场景示例
 

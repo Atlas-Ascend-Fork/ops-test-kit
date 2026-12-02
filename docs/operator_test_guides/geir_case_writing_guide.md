@@ -88,7 +88,7 @@
 ## 六、参考用例
 
 > [!TIP]
-> 现有 Kernel 用例 CSV 可直接用于 GEIR，无需改动；需要精确控制某输入维度的动态性时，在末尾追加 `dyn_input_shapes` 列即可。
+> 现有 Kernel 用例 CSV 可直接用于 GEIR，无需改动；需精确控制某输入维度的动态性时，在末尾追加 `dyn_input_shapes` 列。
 
 `examples/case_store/geir/cases.csv` 覆盖 GEIR 主要场景（`remark` 列即测试项，配套 `golden.py` 插件）：
 

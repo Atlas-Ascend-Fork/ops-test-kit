@@ -5,7 +5,7 @@
 `ttk geir` 把算子组装为 GE 计算图后整体编译执行，覆盖 GE 图构建、图编译、算子调度等引擎层通路。用例 CSV 字段与 Kernel 相同、另加 `dyn_input_shapes` 列，写法见 [GEIR 用例编写](./geir_case_writing_guide.md)；图融合Pass 见 [常用场景示例](#六常用场景示例)。
 
 > [!TIP]
-> GEIR 复用 Kernel 的 CSV 用例与 TestSpec 插件（注册名同 `op_name`），无需单独编写；需要精确控制图编译动态维度时，追加 `dyn_input_shapes` 列即可。
+> GEIR 复用 Kernel 的 CSV 用例与 TestSpec 插件（注册名同 `op_name`），无需单独编写；需精确控制图编译动态维度时，追加 `dyn_input_shapes` 列。
 
 文档导览：
 
@@ -22,7 +22,7 @@
 
 - Python 3.8+，安装 PyTorch（Golden 计算使用）
 - 完成 CANN 包安装并 source 环境变量
-- 依赖系统工具链 `g++`（GE 图编译，可用 `g++ --version` 检查，缺失时 `yum install gcc-c++` 或 `apt install g++`）
+- 依赖系统工具链 `g++`（GE 图编译）
 
 ```shell
 # 默认路径安装，以root用户为例（非root用户，将/usr/local替换为${HOME}）
@@ -31,28 +31,36 @@ source /usr/local/Ascend/cann/set_env.sh
 # source ${install_path}/cann/set_env.sh
 ```
 
+g++ 缺失时安装（二选一）：
+
+```shell
+yum install gcc-c++
+apt install g++
+```
+
 ### 2. 自定义算子包（可选）
 
 测试自定义算子时先完成编译部署，.run 包名为 `cann-ops-xxx-custom_linux-${arch}.run`（如 `cann-ops-math-custom_linux-x86_64.run`）：
 
-**默认路径安装**
+**默认路径安装**（需先 source 上述 CANN 环境变量，安装到 `${ASCEND_OPP_PATH}/vendors/` 下）
 
 ```shell
 bash cann-ops-xxx-custom_linux-${arch}.run
 ```
 
-需先 source 上述 CANN 环境变量。安装到 `${ASCEND_OPP_PATH}/vendors/` 下。
-
-**指定路径安装**
+**指定路径安装**（安装到 `${install_path}/vendors/${vendor_name}/` 下）
 
 ```shell
 bash cann-ops-xxx-custom_linux-${arch}.run --install-path=${install_path}
+source ${install_path}/vendors/${vendor_name}/bin/set_env.bash    # 使算子包生效
 ```
 
-安装到 `${install_path}/vendors/${vendor_name}/` 下，需执行 `source ${install_path}/vendors/${vendor_name}/bin/set_env.bash` 使算子包生效。
-
 > [!TIP]
-> 未安装直接使用解压目录时，手动执行 `export ASCEND_CUSTOM_OPP_PATH="${算子包路径}"`。
+> 未安装直接使用解压目录时，手动执行：
+
+```shell
+export ASCEND_CUSTOM_OPP_PATH="${算子包路径}"
+```
 
 ### 3. 安装 TTK 并检查
 
@@ -60,9 +68,8 @@ bash cann-ops-xxx-custom_linux-${arch}.run --install-path=${install_path}
 git clone https://gitcode.com/cann/ops-test-kit.git
 cd ops-test-kit
 pip install -r requirements.txt
-```
 
-```shell
+# 检查设备信息
 python3 -m ttk info
 ```
 
@@ -87,6 +94,8 @@ python3 -m ttk geir -i add.csv -o results.csv
 读取CSV → 生成输入数据 → 生成 Golden（CPU）→ 构建 GE 图并图编译（含 tiling）→ NPU 执行图 → 精度比对 → 输出结果
 ```
 
+精度比对方法详见[精度比对方法](../reference/precision_comparison.md)。
+
 ### 1. 编译控制参数
 
 | 参数 | 缩写 | 说明 | 默认值 |
@@ -108,9 +117,6 @@ python3 -m ttk geir -i add.csv -c=false -d    # 关闭静态，仅动态
 python3 -m ttk geir -i add.csv -b         # 二进制模式（复用发布内核）
 ```
 
-> [!NOTE]
-> 精度比对方法详见[精度比对方法](../reference/precision_comparison.md)，Dump 调试详见[Dump 数据调试](../dump_debug_guide.md)。
-
 ## 三、性能测试
 
 GEIR 模式默认采集 Profiling 性能数据：
@@ -122,7 +128,7 @@ python3 -m ttk geir -i add.csv --run=5   # 图执行轮数
 
 | 参数 | 说明 | 默认值 |
 |------|------|--------|
-| `--run` | 图执行轮数（含义与 kernel/aclnn 相同）：`> 1` 时首轮（图编译/装载冷启动）不进性能窗口，其余 `run - 1` 轮 Task Duration 跨轮取 median；`1` 采单次冷启动；`--dl 1` 时多轮兼做轮间 MD5 一致性检查 | 3 |
+| `--run` | 图执行轮数：`> 1` 时首轮（冷启动）不进性能窗口，其余轮 Task Duration 取 median；`1` 采单次冷启动；`--dl 1` 时兼做轮间 MD5 一致性检查 | 3 |
 | `--task-prof` | 任务级 Profiling 开关 | 开启 |
 
 ## 四、多卡并行
@@ -142,8 +148,13 @@ python3 -m ttk geir -i add.csv --seed 42        # 固定随机种子（可复现
 python3 -m ttk geir -i add.csv --validate       # 仅校验 CSV 用例格式（不依赖设备）
 ```
 
-Dump 调试详见[Dump 数据调试](../dump_debug_guide.md)。
-
+| 参数 | 说明 | 默认值 |
+|------|------|--------|
+| `-t` | 指定用例名（逗号分隔），只跑选定用例 | 无 |
+| `--seed` | 固定随机种子，同一 CSV 连跑两次输入/Golden 逐位一致 | 随机 |
+| `--validate` | 仅校验用例格式，不执行编译、输入生成、Golden 等流程 | 关闭 |
+| `--dump` | Dump 数据：`full`/`in`/`out`/`golden`/`xpu` 可逗号组合，详见 [Dump 数据调试](../dump_debug_guide.md) | 关闭 |
+| `--rerun` | 重跑失败项，值语法 `COLUMNS[:N]`（`N` 为复检轮数） | 无 |
 
 ## 六、常用场景示例
 

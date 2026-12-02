@@ -42,7 +42,7 @@
 | `tensor_view_offsets` | `"(5,)"` | 从存储第 5 个元素开始 |
 | `tensor_storage_shapes` | `"((3,6),)"` | 存储 shape 为 3x6 |
 
-onnx仅支持静态 shape（维度 ≥ 0），布局列（`tensor_formats` / `tensor_storage_shapes` / `tensor_view_strides` / `tensor_view_offsets`）不支持。
+onnx 仅支持静态 shape（维度 ≥ 0），不支持布局列（`tensor_formats` / `tensor_storage_shapes` / `tensor_view_strides` / `tensor_view_offsets`）。
 
 **opset 版本段**：`api_name` 的中间段为纯数字时按该值建模 opset，如 `onnx.13.Add` 固定用 opset 13；中间段非数字则视为 domain 限定，报 `ONNX_DOMAIN_UNSUPPORTED`。显式段不能超过 `ATC_MAX_OPSET`（atc 的标准算子注册上限，随 CANN 版本维护，当前为 18），超限在解析期报 `ONNX_OPSET_VERSION_UNSUPPORTED`。不带段的 `onnx.Add` 以环境 onnx 包的最高 opset 建模，环境 opset 高于 18 时同样在解析期报错，此时可改用显式段或换低版本 onnx 包。显式段建模时模型 `ir_version` 固定为 8（atc 通用口径），被测模型与 golden 参考实现声明同一 opset，两侧语义一致。
 
@@ -52,7 +52,7 @@ onnx仅支持静态 shape（维度 ≥ 0），布局列（`tensor_formats` / `te
 |------|---------|--------|------|
 | `output_tensor_indexes` | 否 | `()` | 输出张量索引。默认为空（输出从 API 返回值收集）；Inplace Tensor 方法（`torch.Tensor.xxx_`）自动填 `(0,)`；带 `out` 参数的 API 需手动指定 |
 | `inplace_input_indexes` | 否 | `()` | 需要比对"被原地改写的输入"的张量索引（框架按此备份输入并参与比对） |
-| `attributes` | 否 | `{}` | 框架 API 关键字参数，如 `{'alpha': 1.0}`。签名中必选的非张量参数**必须**提供。torch 用例可携带保留键 `CubeMathType`（int 0-4，不传入 API）：执行前设置 `torch_npu.npu.matmul/conv` 的立方计算精度模式（0 KEEP_DTYPE / 1 ALLOW_FP32_DOWN_PRECISION / 2 USE_FP16 / 3 USE_HF32 / 4 高精度档），用于 matmul/conv 类算子的精度模式验证；携带该键的用例先复位基线（KEEP_DTYPE + `allow_hf32=False`）再覆盖，仅 NPU + torch 生效。torch 随机算子可按 Generator 形参名声明 spec（`{'generator': {'seed':..,'offset':..}}`，详见下节）。onnx即 ONNX 节点属性（按名传参，必选属性缺失报错） |
+| `attributes` | 否 | `{}` | 框架 API 关键字参数，如 `{'alpha': 1.0}`。签名中必选的非张量参数**必须**提供。torch 用例可携带保留键 `CubeMathType`（int 0-4，不传入 API）：执行前设置 `torch_npu.npu.matmul/conv` 的立方计算精度模式（0 KEEP_DTYPE / 1 ALLOW_FP32_DOWN_PRECISION / 2 USE_FP16 / 3 USE_HF32 / 4 高精度档）；携带该键的用例先复位基线（KEEP_DTYPE + `allow_hf32=False`）再覆盖，仅 NPU + torch 生效。torch 随机算子可按 Generator 形参名声明 spec（`{'generator': {'seed':..,'offset':..}}`，详见下节）。onnx 用例中为 ONNX 节点属性（按名传参，必选属性缺失报错） |
 | `golden_api` | 否 | `""` | 替代 Golden 计算的 API，如 `torch.nn.functional.conv2d`；设为 `"disable"` 禁用 Golden |
 
 ### onnx 属性类型与 schema 查询
@@ -123,7 +123,7 @@ bern_006,torch.ops.aten.bernoulli_.float,"((4,2,),)","('float32','float32')","{"
 |------|---------|--------|
 | `add_f32_alpha` | 基础双输入算子（f32 基线精度 + alpha 属性） | `attributes`（alpha） |
 | `add_f16` / `add_bf16` / `add_int32` / `add_int8` / `add_int16` / `add_int64` / `add_uint8` / `add_bool` / `add_f64` / `add_complex64` | dtype 全覆盖：fp16 / bf16 / int32 / int8 / int16 / int64 / uint8 / bool（binary_equal）、float64（mix）、complex64（isclose） | `tensor_dtypes` |
-| `pad_fp8_e5m2` / `pad_fp8_e4m3` / `pad_fp8_e8m0` | 低比特 fp8 族常量填充（e8m0 无 0 表示须填非零值）；fp4/int4 为 torch 存储态 dtype 不可执行，覆盖在 Kernel/GEIR 通路 | `tensor_dtypes`、`attributes`（pad/mode/value） |
+| `pad_fp8_e5m2` / `pad_fp8_e4m3` / `pad_fp8_e8m0` | 低比特 fp8 族常量填充（e8m0 无 0 表示须填非零值）；fp4/int4 为 torch 存储态 dtype 不可执行，由 Kernel/GEIR 通路覆盖 | `tensor_dtypes`、`attributes`（pad/mode/value） |
 | `add_range_mustappear` | 值域定制 + 第 3 元必现值 | `input_data_ranges` |
 | `add_broadcast` | 广播语义（输入 shape 自动推导） | `tensor_view_shapes` |
 | `add_strided_view` | 非连续视图（双侧 stride=2、offset 0/1） | `tensor_storage_shapes`、`tensor_view_strides`、`tensor_view_offsets` |

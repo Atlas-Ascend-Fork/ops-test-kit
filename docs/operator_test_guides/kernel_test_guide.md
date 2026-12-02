@@ -19,7 +19,7 @@
 
 - Python 3.8+，安装 PyTorch（Golden 计算使用）
 - 完成 CANN 包安装并 source 环境变量
-- 依赖系统工具链 `make`（AscendC 构建链，可用 `make --version` 检查）
+- 依赖系统工具链 `make`（AscendC 构建链）
 
 ```shell
 # 默认路径安装，以root用户为例（非root用户，将/usr/local替换为${HOME}）
@@ -32,24 +32,25 @@ source /usr/local/Ascend/cann/set_env.sh
 
 测试自定义算子时先完成编译部署，.run 包名为 `cann-ops-xxx-custom_linux-${arch}.run`（如 `cann-ops-math-custom_linux-x86_64.run`）：
 
-**默认路径安装**
+**默认路径安装**（需先 source 上述 CANN 环境变量，安装到 `${ASCEND_OPP_PATH}/vendors/` 下）
 
 ```shell
 bash cann-ops-xxx-custom_linux-${arch}.run
 ```
 
-需先 source 上述 CANN 环境变量。安装到 `${ASCEND_OPP_PATH}/vendors/` 下。
-
-**指定路径安装**
+**指定路径安装**（安装到 `${install_path}/vendors/${vendor_name}/` 下）
 
 ```shell
 bash cann-ops-xxx-custom_linux-${arch}.run --install-path=${install_path}
+source ${install_path}/vendors/${vendor_name}/bin/set_env.bash    # 使算子包生效
 ```
 
-安装到 `${install_path}/vendors/${vendor_name}/` 下，需执行 `source ${install_path}/vendors/${vendor_name}/bin/set_env.bash` 使算子包生效。
-
 > [!TIP]
-> 未安装直接使用解压目录时，手动执行 `export ASCEND_CUSTOM_OPP_PATH="${算子包路径}"`。
+> 未安装直接使用解压目录时，手动执行：
+
+```shell
+export ASCEND_CUSTOM_OPP_PATH="${算子包路径}"
+```
 
 ### 3. 安装 TTK 并检查
 
@@ -57,9 +58,8 @@ bash cann-ops-xxx-custom_linux-${arch}.run --install-path=${install_path}
 git clone https://gitcode.com/cann/ops-test-kit.git
 cd ops-test-kit
 pip install -r requirements.txt
-```
 
-```shell
+# 检查设备信息
 python3 -m ttk info
 ```
 
@@ -83,6 +83,8 @@ python3 -m ttk kernel -i add.csv -o results.csv
 ```
 读取CSV → 编译/匹配内核并 tiling → 生成输入数据 → 生成 Golden（CPU）→ NPU 执行 → 精度比对 → 输出结果
 ```
+
+精度比对方法详见[精度比对方法](../reference/precision_comparison.md)。
 
 ### 1. 编译模式
 
@@ -113,7 +115,7 @@ python3 -m ttk kernel -i add.csv --co
 | `--const` | `-c` | 静态 shape 编译 | 关闭 |
 | `--binary` | `-b` | 二进制模式；`-b release` 使用发布内核 | 关闭 |
 | `--compile-only` | `--co` | 仅编译不执行 | 关闭 |
-| `--no-prof` | | 跳过本地 device 执行与 Profiling，按配置保留远端三方采集；与 `--dump in,golden` 组合用于离线数据准备 | 关闭 |
+| `--no-prof` | | 跳过本地 device 执行与 Profiling，与 `--dump in,golden` 组合用于离线数据准备 | 关闭 |
 | `--compile-opts` | | 编译选项（KEY=VALUE 格式，可多次指定），详解见 [Kernel 编译选项使用技巧](../tips/kernel_compile_options.md) | 无 |
 | `--tiling-run` | `--tr` | Tiling 运行次数 | 3 |
 | `--reuse-hbm` | | 重复执行间复用同一块 HBM（配合默认 3 次执行使能 L2 Cache） | 关闭 |
@@ -144,9 +146,6 @@ python3 -m ttk kernel -i cases.csv --reuse-hbm
 > [!NOTE]
 > `--compile-opts` 的值按字面量定类型：纯整数（如 `enable_deterministic_mode=1`、`tbe_debug_level=2`）转 int 后传给 CANN `build_config`，其余（如 `op_debug_config=oom,dump_cce`）按字符串透传。`--dl=1` 的确定性比对与编译开关相互独立，详见 [Kernel 编译选项使用技巧](../tips/kernel_compile_options.md)与[确定性计算](../reference/determinism_compute.md)。
 
-> [!NOTE]
-> 精度比对方法详见[精度比对方法](../reference/precision_comparison.md)，Dump 调试详见[Dump 数据调试](../dump_debug_guide.md)。
-
 ## 三、性能测试
 
 Kernel 模式默认采集 Profiling 性能数据：
@@ -165,7 +164,7 @@ python3 -m ttk kernel -i add.csv --run=5         # 执行次数（默认板端 3
 | `--npu-timeout` | NPU 执行超时（ms） | 无限制 |
 
 > [!IMPORTANT]
-> `--no-prof` 跳过本地 device 执行与 Profiling，适用于离线数据准备；`--dump xpu/full`、`--xpu-perf` 等仍可触发远端三方采集，详见[离线数据准备与导入](../tips/offline_data_prepare_guide.md)。
+> `--no-prof` 仅跳过本地 device 执行与 Profiling；`--dump xpu/full`、`--xpu-perf` 等仍可触发远端三方采集，详见[离线数据准备与导入](../tips/offline_data_prepare_guide.md)。
 
 ## 四、多卡并行
 
@@ -184,7 +183,13 @@ python3 -m ttk kernel -i add.csv --seed 42        # 固定随机种子（可复�
 python3 -m ttk kernel -i add.csv --validate       # 仅校验 CSV 用例格式（不下设备）
 ```
 
-Dump 调试详见[Dump 数据调试](../dump_debug_guide.md)。
+| 参数 | 说明 | 默认值 |
+|------|------|--------|
+| `-t` | 指定用例名（逗号分隔），只跑选定用例 | 无 |
+| `--seed` | 固定随机种子，同一 CSV 连跑两次输入/Golden 逐位一致 | 随机 |
+| `--validate` | 仅校验用例格式，不执行编译、输入生成、Golden 等流程 | 关闭 |
+| `--dump` | Dump 数据：`full`/`in`/`out`/`golden`/`xpu` 可逗号组合，详见 [Dump 数据调试](../dump_debug_guide.md) | 关闭 |
+| `--rerun` | 重跑失败项，值语法 `COLUMNS[:N]`（`N` 为复检轮数） | 无 |
 
 ## 六、常用场景示例
 
