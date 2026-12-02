@@ -35,6 +35,17 @@ def test_hifloat4_scale_generates_float32_storage():
     assert arr.shape == (2, 3)
 
 
+@pytest.mark.parametrize("dtype", ["complex64", "complex128"])
+@pytest.mark.parametrize("shape", [(), (0,), (2, 3)])
+def test_generate_native_complex_array(dtype, shape):
+    arr = RandomData(dtype, shape, (1.25, 1.25)).generate()
+
+    assert isinstance(arr, np.ndarray)
+    assert arr.shape == shape
+    assert arr.dtype == np.dtype(dtype)
+    np.testing.assert_array_equal(arr, np.full(shape, 1.25 + 1.25j, dtype=dtype))
+
+
 @pytest.mark.parametrize(
     ("dtype", "shape", "data_range", "distribution"),
     [
