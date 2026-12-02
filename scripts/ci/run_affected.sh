@@ -52,11 +52,17 @@ classify_path() {
         ttk/core_modules/geir|ttk/core_modules/geir/*) echo geir ;;
         examples/case_store/geir|examples/case_store/geir/*) echo geir ;;
         geir|geir/*) echo geir ;;
+        # —— 混合用例（cases_mix.csv，golden 来自外部算子仓）——
+        # 必须放在通用通道规则之前，否则会被 examples/case_store/<channel>/* 先命中
+        examples/case_store/aclnn/cases_mix.csv|examples/case_store/aclnn/mix_sources.json) echo mix:aclnn ;;
+        examples/case_store/e2e/cases_mix.csv|examples/case_store/e2e/mix_sources.json) echo mix:e2e-torch ;;
+        scripts/ci/run_mix.sh|scripts/ci/prepare_mix_assets.sh) echo mix-all ;;
         # —— ACLNN 通路 ——
-        ttk/core_modules/aclnn|ttk/core_modules/aclnn/*) echo aclnn ;;
+        # 工具代码与用例数据分开：工具改动要同时覆盖 cases.csv + cases_mix.csv
+        ttk/core_modules/aclnn|ttk/core_modules/aclnn/*) echo aclnn-tool ;;
         examples/case_store/aclnn|examples/case_store/aclnn/*) echo aclnn ;;
         # —— E2E 按框架 ——
-        ttk/core_modules/framework_api/torch|ttk/core_modules/framework_api/torch/*) echo e2e-torch ;;
+        ttk/core_modules/framework_api/torch|ttk/core_modules/framework_api/torch/*) echo e2e-torch-tool ;;
         ttk/core_modules/framework_api/tf|ttk/core_modules/framework_api/tf/*) echo e2e-tf ;;
         ttk/core_modules/framework_api/onnx|ttk/core_modules/framework_api/onnx/*) echo e2e-onnx ;;
         examples/case_store/e2e/torch_cases.csv) echo e2e-torch ;;
@@ -99,16 +105,18 @@ print_mapping() {
     ttk/core_modules/geir/**                       → run_geir.sh
     examples/case_store/geir/**、geir/**（根下 harness 源码/产物）
   [ACLNN]
-    ttk/core_modules/aclnn/**                      → run_aclnn.sh
-    examples/case_store/aclnn/**
+    ttk/core_modules/aclnn/**                      → run_aclnn.sh + run_mix.sh aclnn
+    examples/case_store/aclnn/**                   → run_aclnn.sh
   [E2E 按框架]
-    ttk/core_modules/framework_api/torch/**        → run_e2e_torch.sh
+    ttk/core_modules/framework_api/torch/**        → run_e2e_torch.sh + run_mix.sh e2e-torch
     ttk/core_modules/framework_api/tf/**           → run_e2e_tf.sh
     ttk/core_modules/framework_api/onnx/**         → run_e2e_onnx.sh
     examples/case_store/e2e/{torch,tf,onnx}_cases.csv
-  [E2E 公共] framework_api 其余 / examples/case_store/e2e 其余 → E2E 全部三框架
+  [E2E 公共] framework_api 其余 / examples/case_store/e2e 其余 → E2E 全部三框架 + mix e2e-torch
+  [混合用例] examples/case_store/aclnn/cases_mix.csv、e2e/cases_mix.csv
+             以及 mix_sources.json → 对应通道的 run_mix.sh
   [全部通路] ttk/core_modules/common/**、ttk/{cli,config,utilities,remote}/**、
-            ttk 根 *.py、csrc/**、requirements.txt、pyproject.tom
+            ttk 根 *.py、csrc/**、requirements.txt、pyproject.tom → 6 标准通路 + 2 mix 通路
   [无影响]   docs/**、*.md、tests/**、scripts/**（含 scripts/ci 编排脚本）、
             log|msprof|onnx_om|kernel_meta|oat_reports/**、*.log、*.json、*.xml
   [未识别]   → 全部通路（保守：TTK 回归门槛要求任何改动都跑通用例）
@@ -229,19 +237,51 @@ declare -A WANT=()
 for c in ${CLASSES[@]+"${CLASSES[@]}"}; do WANT["$c"]=1; done
 
 SCRIPTS_TO_RUN=()
+# 每个元素是 "脚本 [参数...]"；允许同一脚本带不同参数（如 run_mix.sh aclnn / e2e-torch）
+add_run() {
+    local entry="$1" e
+    for e in "${SCRIPTS_TO_RUN[@]:-}"; do
+        [ "$e" = "$entry" ] && return 0
+    done
+    SCRIPTS_TO_RUN+=("$entry")
+}
+
 if [ -n "${WANT[all]:-}" ]; then
-    SCRIPTS_TO_RUN=("${CANON[@]}")
+    # all 改动：全部标准通路 + 全部 mix 通路
+    for s in "${CANON[@]}"; do add_run "$s"; done
+    add_run "run_mix.sh"
 else
-    if [ -n "${WANT[kernel]:-}" ]; then SCRIPTS_TO_RUN+=(run_kernel.sh); fi
-    if [ -n "${WANT[geir]:-}" ]; then SCRIPTS_TO_RUN+=(run_geir.sh); fi
-    if [ -n "${WANT[aclnn]:-}" ]; then SCRIPTS_TO_RUN+=(run_aclnn.sh); fi
-    if [ -n "${WANT[e2e-all]:-}" ]; then
-        SCRIPTS_TO_RUN+=(run_e2e_torch.sh run_e2e_tf.sh run_e2e_onnx.sh)
-    else
-        if [ -n "${WANT[e2e-torch]:-}" ]; then SCRIPTS_TO_RUN+=(run_e2e_torch.sh); fi
-        if [ -n "${WANT[e2e-tf]:-}" ]; then SCRIPTS_TO_RUN+=(run_e2e_tf.sh); fi
-        if [ -n "${WANT[e2e-onnx]:-}" ]; then SCRIPTS_TO_RUN+=(run_e2e_onnx.sh); fi
+    if [ -n "${WANT[kernel]:-}" ]; then add_run run_kernel.sh; fi
+    if [ -n "${WANT[geir]:-}" ]; then add_run run_geir.sh; fi
+
+    if [ -n "${WANT[aclnn-tool]:-}" ]; then
+        # aclnn 工具改动：标准 cases.csv + cases_mix.csv 都跑
+        add_run run_aclnn.sh
+        add_run "run_mix.sh aclnn"
+    elif [ -n "${WANT[aclnn]:-}" ]; then
+        add_run run_aclnn.sh
     fi
+
+    if [ -n "${WANT[e2e-all]:-}" ]; then
+        add_run run_e2e_torch.sh
+        add_run run_e2e_tf.sh
+        add_run run_e2e_onnx.sh
+        add_run "run_mix.sh e2e-torch"
+    else
+        if [ -n "${WANT[e2e-torch-tool]:-}" ]; then
+            # e2e torch 工具改动：标准 torch_cases.csv + cases_mix.csv 都跑
+            add_run run_e2e_torch.sh
+            add_run "run_mix.sh e2e-torch"
+        elif [ -n "${WANT[e2e-torch]:-}" ]; then
+            add_run run_e2e_torch.sh
+        fi
+        if [ -n "${WANT[e2e-tf]:-}" ]; then add_run run_e2e_tf.sh; fi
+        if [ -n "${WANT[e2e-onnx]:-}" ]; then add_run run_e2e_onnx.sh; fi
+    fi
+
+    if [ -n "${WANT[mix:aclnn]:-}" ]; then add_run "run_mix.sh aclnn"; fi
+    if [ -n "${WANT[mix:e2e-torch]:-}" ]; then add_run "run_mix.sh e2e-torch"; fi
+    if [ -n "${WANT[mix-all]:-}" ]; then add_run "run_mix.sh"; fi
 fi
 
 if [ "${#SCRIPTS_TO_RUN[@]}" -eq 0 ]; then
@@ -252,8 +292,8 @@ fi
 
 echo "--------------------------------------------------"
 echo "受影响通路（串行执行，ttk 同目录禁止并发）:"
-for s in "${SCRIPTS_TO_RUN[@]}"; do
-    echo "  - $s ${PASSTHROUGH[*]:+-}"
+for entry in "${SCRIPTS_TO_RUN[@]}"; do
+    echo "  - $entry ${PASSTHROUGH[*]:+-}"
 done
 echo "透传参数: ${PASSTHROUGH[*]:-（无）}"
 echo "=================================================="
@@ -262,20 +302,22 @@ echo "=================================================="
 PASSED=()
 SKIPPED=()
 FAILED=()
-for s in "${SCRIPTS_TO_RUN[@]}"; do
+for entry in "${SCRIPTS_TO_RUN[@]}"; do
+    read -r s sargs <<< "$entry"
     echo
     echo "##################################################"
-    echo "##### 拉起通路脚本: $s ${PASSTHROUGH[*]:-}"
+    echo "##### 拉起通路脚本: $entry ${PASSTHROUGH[*]:-}"
     echo "##################################################"
-    if bash "$_SDIR/$s" ${PASSTHROUGH[@]+"${PASSTHROUGH[@]}"}; then
-        PASSED+=("$s")
+    # shellcheck disable=SC2086
+    if bash "$_SDIR/$s" $sargs ${PASSTHROUGH[@]+"${PASSTHROUGH[@]}"}; then
+        PASSED+=("$entry")
     else
         rc=$?
         if [ "$rc" -eq 2 ]; then
-            SKIPPED+=("$s")
-            echo "[NOTE] $s 不支持透传的分组/参数，已跳过（退出码 $rc）"
+            SKIPPED+=("$entry")
+            echo "[NOTE] $entry 不支持透传的分组/参数，已跳过（退出码 $rc）"
         else
-            FAILED+=("$s")
+            FAILED+=("$entry")
         fi
     fi
 done

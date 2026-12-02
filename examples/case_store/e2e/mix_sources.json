@@ -1,0 +1,15 @@
+{
+  "sources": [
+    {
+      "repo": "https://gitcode.com/cann/ops-transformer.git",
+      "ref": "master",
+      "tests_paths": [
+        "attention/compressor/tests"
+      ]
+    }
+  ],
+  "python": {
+    "module": "cann_ops_transformer",
+    "build_cmd": "bash build.sh --torch_extension_only"
+  }
+}

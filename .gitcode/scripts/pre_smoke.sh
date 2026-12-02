@@ -216,8 +216,15 @@ chk_rc=0
 # grep 无匹配返回 1，pipefail + set -e 会在赋值处终止脚本，导致下方 elif（跳过
 # 校验）与 else（保守失败提示）成为死代码，且日志上传/NPU 检查被跳过
 PW_ARGS="$(grep -oE '(拉起通路脚本: |^  - )run_[a-z0-9_]+\.sh' ./run_test.log 2>/dev/null \
-    | grep -oE 'run_[a-z0-9_]+\.sh' | sort -u \
+    | grep -oE 'run_[a-z0-9_]+\.sh' | grep -v '^run_mix\.sh$' | sort -u \
     | sed 's/^run_//; s/\.sh$//' | tr '_' '-' || true)"
+# run_mix.sh 带 channel 参数（run_mix.sh aclnn / e2e-torch），无法从脚本名还原；
+# 由 run_mix.sh 写入 log/mix/run_mixes.txt，这里拼成 mix:<channel>
+if [ -f ./log/mix/run_mixes.txt ]; then
+    MIX_PWS="$(sed 's/^/mix:/' ./log/mix/run_mixes.txt | tr '\n' ' ')"
+    PW_ARGS="${PW_ARGS} ${MIX_PWS}"
+fi
+PW_ARGS="$(printf '%s' "${PW_ARGS}" | sed 's/^ *//; s/ *$//')"
 if [ -n "${PW_ARGS}" ]; then
     log "checking test results ..."
     # shellcheck disable=SC2086

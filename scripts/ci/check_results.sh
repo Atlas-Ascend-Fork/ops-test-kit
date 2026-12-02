@@ -25,7 +25,7 @@
 #   ./check_results.sh --verbose                    # 逐例打印（默认只打异常与汇总）
 #   ./check_results.sh --list                       # 显示预期规格
 #
-# 通路名: kernel geir aclnn e2e-torch e2e-tf e2e-onnx
+# 通路名: kernel geir aclnn e2e-torch e2e-tf e2e-onnx mix:aclnn mix:e2e-torch
 # 退出码: 0 = 全部符合预期；1 = 存在 MISMATCH / NOT-RUN / STALE；2 = 用法错误
 # =============================================================================
 set -o pipefail
@@ -51,16 +51,20 @@ e2e-tf:tf_matmul SKIP EAGER
 '
 
 PATHWAYS=(kernel geir aclnn e2e-torch e2e-tf e2e-onnx)
+# 混合用例通路：只在显式传入时校验，不参与默认全量（避免未运行时误报 NOT-RUN）
+MIX_PATHWAYS=(mix:aclnn mix:e2e-torch)
 
 # ---------------- 通路 → 用例清单 CSV / 日志目录 ----------------
 pathway_csv() {
     case "$1" in
-        kernel)    echo "$CS/kernel/cases.csv" ;;
-        geir)      echo "$CS/geir/cases.csv" ;;
-        aclnn)     echo "$CS/aclnn/cases.csv" ;;
-        e2e-torch) echo "$CS/e2e/torch_cases.csv" ;;
-        e2e-tf)    echo "$CS/e2e/tf_cases.csv" ;;
-        e2e-onnx)  echo "$CS/e2e/onnx_cases.csv" ;;
+        kernel)     echo "$CS/kernel/cases.csv" ;;
+        geir)       echo "$CS/geir/cases.csv" ;;
+        aclnn)      echo "$CS/aclnn/cases.csv" ;;
+        e2e-torch)  echo "$CS/e2e/torch_cases.csv" ;;
+        e2e-tf)     echo "$CS/e2e/tf_cases.csv" ;;
+        e2e-onnx)   echo "$CS/e2e/onnx_cases.csv" ;;
+        mix:aclnn)  echo "$CS/aclnn/cases_mix.csv" ;;
+        mix:e2e-torch) echo "$CS/e2e/cases_mix.csv" ;;
     esac
 }
 
@@ -70,6 +74,16 @@ pathway_logdir() {
         geir)                   echo "$LOGROOT/geir" ;;
         aclnn)                  echo "$LOGROOT/aclnn" ;;
         e2e-torch|e2e-tf|e2e-onnx) echo "$LOGROOT/e2e" ;;
+        mix:aclnn)              echo "$LOGROOT/aclnn" ;;
+        mix:e2e-torch)          echo "$LOGROOT/e2e" ;;
+    esac
+}
+
+# 混合用例的结果 CSV（由 run_mix.sh 通过 ttk -o 指定）
+pathway_result_csv() {
+    case "$1" in
+        mix:aclnn)     echo "$LOGROOT/mix/aclnn/result.csv" ;;
+        mix:e2e-torch) echo "$LOGROOT/mix/e2e-torch/result.csv" ;;
     esac
 }
 
@@ -103,6 +117,32 @@ case_status_from_log() {
     elif grep -qiE "SKIP|SUPPRESSED" <<< "$st"; then echo SKIP
     elif grep -q "PASS" <<< "$st"; then echo PASS
     else echo UNKNOWN; fi
+}
+
+# 混合用例状态：从 result.csv 的 precision_status 读取（插件可能改写 logging，
+# per-case ttk.log 不一定有 STATUS，result.csv 更稳定）
+mix_status_from_result() {
+    "$PY3" - "$1" "$2" <<'PYEOF'
+import csv
+import sys
+
+csv_path, target = sys.argv[1], sys.argv[2]
+with open(csv_path, newline="", encoding="utf-8") as fh:
+    for row in csv.DictReader(fh):
+        if (row.get("testcase_name") or "").strip() != target:
+            continue
+        raw = (row.get("precision_status") or "UNKNOWN").strip().upper()
+        if raw in ("PASS", "TRUE", "1"):
+            print("PASS")
+        elif raw in ("FAIL", "FALSE", "0"):
+            print("FAIL")
+        elif raw in ("SKIP", "SUPPRESSED"):
+            print("SKIP")
+        else:
+            print("UNKNOWN")
+        sys.exit(0)
+print("NOT-RUN")
+PYEOF
 }
 
 # 性能数据校验: 逐个检查 MODE 行性能列为数值（如 "| CST | 3.701 |..."），
@@ -140,10 +180,10 @@ while [ $# -gt 0 ]; do
         --list)
             echo "预期规格（未列出 = 预期 PASS）:"
             sed '/^$/d' <<< "$EXPECTED_SPEC" | sed 's/^/  /'
-            echo "通路: ${PATHWAYS[*]}"
+            echo "通路: ${PATHWAYS[*]} ${MIX_PATHWAYS[*]}"
             exit 0 ;;
         -h|--help) awk 'NR>9{if(/^set -/)exit;print}' "$0"; exit 0 ;;
-        kernel|geir|aclnn|e2e-torch|e2e-tf|e2e-onnx) SELECTED+=("$1"); shift ;;
+        kernel|geir|aclnn|e2e-torch|e2e-tf|e2e-onnx|mix:aclnn|mix:e2e-torch) SELECTED+=("$1"); shift ;;
         *) echo "[ERROR] 未知参数/通路: $1（通路名见 -h）" >&2; exit 2 ;;
     esac
 done
@@ -166,6 +206,13 @@ for pw in "${SELECTED[@]}"; do
         exit 2
     fi
     [ -n "$cases_list" ] || { echo "[ERROR] 用例清单为空: $csv" >&2; exit 2; }
+
+    is_mix=0
+    result_csv=""
+    case "$pw" in
+        mix:*) is_mix=1; result_csv="$(pathway_result_csv "$pw")" ;;
+    esac
+
     while IFS= read -r case_name; do
         [ -z "$case_name" ] && continue
         TOTAL=$((TOTAL + 1))
@@ -185,31 +232,55 @@ for pw in "${SELECTED[@]}"; do
             perf_modes=()
         fi
 
-        if [ ! -f "$log" ]; then
-            echo "  [NOT-RUN]  $key —— 无结果日志"
-            NOTRUN_LINES+=("$key —— 无结果日志")
-            NOTRUN=$((NOTRUN + 1)); continue
-        fi
-        if [ -n "$SINCE" ]; then
-            # 单次 find 取合并输出+退出码：执行失败（非"日志不比 SINCE 新"）时
-            # 输出即真实报错——直接 exit 2 暴露问题，不再 2>/dev/null 吞掉报错后
-            # 把执行失败误判成 [STALE]
-            if ! _find_out="$(find "$log" -newermt "$SINCE" 2>&1)"; then
-                echo "[ERROR] $key —— find 检查日志时间失败（--since \"$SINCE\"）: ${_find_out:-<find 无报错输出>}" >&2
-                exit 2
+        if [ "$is_mix" = "1" ]; then
+            if [ ! -f "$result_csv" ]; then
+                echo "  [NOT-RUN]  $key —— 无结果 CSV"
+                NOTRUN_LINES+=("$key —— 无结果 CSV")
+                NOTRUN=$((NOTRUN + 1)); continue
             fi
-            if [ -z "$_find_out" ]; then
-                echo "  [STALE]    $key —— 日志早于 $SINCE（非本轮结果）"
-                STALE_LINES+=("$key —— 日志早于 $SINCE")
-                STALE=$((STALE + 1)); continue
+            if [ -n "$SINCE" ]; then
+                if ! _find_out="$(find "$result_csv" -newermt "$SINCE" 2>&1)"; then
+                    echo "[ERROR] $key —— find 检查结果 CSV 时间失败（--since \"$SINCE\"）: ${_find_out:-<find 无报错输出>}" >&2
+                    exit 2
+                fi
+                if [ -z "$_find_out" ]; then
+                    echo "  [STALE]    $key —— 结果 CSV 早于 $SINCE（非本轮结果）"
+                    STALE_LINES+=("$key —— 结果 CSV 早于 $SINCE")
+                    STALE=$((STALE + 1)); continue
+                fi
             fi
+            actual="$(mix_status_from_result "$result_csv" "$case_name")"
+            if [ "$actual" = "NOT-RUN" ]; then
+                echo "  [NOT-RUN]  $key —— 结果 CSV 中无用例"
+                NOTRUN_LINES+=("$key —— 结果 CSV 中无用例")
+                NOTRUN=$((NOTRUN + 1)); continue
+            fi
+        else
+            if [ ! -f "$log" ]; then
+                echo "  [NOT-RUN]  $key —— 无结果日志"
+                NOTRUN_LINES+=("$key —— 无结果日志")
+                NOTRUN=$((NOTRUN + 1)); continue
+            fi
+            if [ -n "$SINCE" ]; then
+                # 单次 find 取合并输出+退出码：执行失败（非"日志不比 SINCE 新"）时
+                # 输出即真实报错——直接 exit 2 暴露问题，不再 2>/dev/null 吞掉报错后
+                # 把执行失败误判成 [STALE]
+                if ! _find_out="$(find "$log" -newermt "$SINCE" 2>&1)"; then
+                    echo "[ERROR] $key —— find 检查日志时间失败（--since \"$SINCE\"）: ${_find_out:-<find 无报错输出>}" >&2
+                    exit 2
+                fi
+                if [ -z "$_find_out" ]; then
+                    echo "  [STALE]    $key —— 日志早于 $SINCE（非本轮结果）"
+                    STALE_LINES+=("$key —— 日志早于 $SINCE")
+                    STALE=$((STALE + 1)); continue
+                fi
+            fi
+            actual="$(case_status_from_log "$log")"
         fi
-
-        actual="$(case_status_from_log "$log")"
         reason=""
         if [ "$actual" != "$expected" ]; then
             reason="期望 $expected，实际 $actual"
-        elif [ "$expected" = "SKIP" ] && [ ${#perf_modes[@]} -gt 0 ]; then
+        elif [ "$is_mix" = "0" ] && [ "$expected" = "SKIP" ] && [ ${#perf_modes[@]} -gt 0 ]; then
             missing="$(missing_perf_modes "$log" "${perf_modes[@]}")"
             [ -n "$missing" ] && reason="SKIP 达标，但 Performance 数据缺失: ${missing% }"
         fi
