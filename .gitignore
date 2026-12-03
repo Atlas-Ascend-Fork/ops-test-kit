@@ -1,8 +1,15 @@
 # IDE / Editor
 .idea/
+.arts/
+.vscode/
 
 # Python
+__pycache__/
 *.pyc
+.venv/
+venv/
+.ruff_cache/
+.pytest_cache/
 
 # Build artifacts
 *.o
@@ -53,6 +60,3 @@ tests/**/*.html
 lib/
 LLMAnalysisTool/
 examples/case_store/generate_xlsx_examples.py
-
-# ttk工具插件自动生成
-.arts/
