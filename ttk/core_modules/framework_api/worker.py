@@ -1237,7 +1237,7 @@ def _xpu_promote_golden(ctx, xpu) -> bool:
 
 
 def _device_profiling(ctx):
-    """设备执行（锁内 eager / graph×3 模式）与确定性状态汇总。"""
+    """设备执行（锁内 eager / graph×3 模式，图模式固定按 static → dynamic → aclgraph）与确定性状态汇总。"""
     if ctx.switches.no_prof:
         # 跳过 device 执行；空 npu_results 供 _collect_xpu 判据与
         # dump-only 收尾使用
@@ -1339,19 +1339,12 @@ def _device_profiling(ctx):
             )
         if ctx.api_binding.graph_enabled:
             graph_fn = ctx.adapter.run_graph
-            if getattr(ctx.switches, "aclgraph_enabled", False):
-                ctx.process_ctx.notify_status("OnGraphAclgraph")
-                graph_aclgraph_nps, graph_aclgraph_perf, graph_aclgraph_det, graph_aclgraph_err = _run_graph_phase(
-                    "aclgraph",
-                    graph_fn,
-                    run_ctx,
-                    testcase=ctx.testcase,
-                    plan=ctx.plan,
-                    is_inplace=ctx.api_binding.is_inplace,
-                    raw_inputs=ctx.raw_inputs,
-                    dynamic=False,
-                    is_aclgraph=True,
-                )
+            # 图模式固定按 static → dynamic → aclgraph 执行：torchair（-c/-d）必须先于
+            # npugraph_ex（--aclgraph）完成首次导入。torch_npu 内两者各有一份以
+            # hasattr(torch.ops.npu_define, "broadcast") 为守卫的 hcom_broadcast.py，
+            # npugraph_ex 先导入会注册该算子，使 torchair 一侧的 op_broadcast 不被定义，
+            # torchair 的 hcom_allgather.py 随之导入失败（cst/dyn 落 GRAPH_EXEC_FAILURE）。
+            # 反向顺序互不影响，故 aclgraph 排在最后。
             if ctx.switches.cst_switches.enabled and not alias_cst:
                 # alias 框架已在上面统一执行 static（eager 列同源镜像）
                 ctx.process_ctx.notify_status("OnGraphCst")
@@ -1376,6 +1369,19 @@ def _device_profiling(ctx):
                     is_inplace=ctx.api_binding.is_inplace,
                     raw_inputs=ctx.raw_inputs,
                     dynamic=True,
+                )
+            if getattr(ctx.switches, "aclgraph_enabled", False):
+                ctx.process_ctx.notify_status("OnGraphAclgraph")
+                graph_aclgraph_nps, graph_aclgraph_perf, graph_aclgraph_det, graph_aclgraph_err = _run_graph_phase(
+                    "aclgraph",
+                    graph_fn,
+                    run_ctx,
+                    testcase=ctx.testcase,
+                    plan=ctx.plan,
+                    is_inplace=ctx.api_binding.is_inplace,
+                    raw_inputs=ctx.raw_inputs,
+                    dynamic=False,
+                    is_aclgraph=True,
                 )
     gc.collect()
     _collect_sim_report(ctx.testcase, ctx.switches)
