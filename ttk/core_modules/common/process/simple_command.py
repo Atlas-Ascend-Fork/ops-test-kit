@@ -26,6 +26,10 @@ keeper 快照通道：intermediate_func 第三参 keeper_state（纯数据 dict�
 keeper 模块路径，值 = 可 pickle 快照），worker_bootstrap 内经模块级
 restore_keeper_snapshot() 恢复；恢复失败降级 debug 日志，worker 惰性重解析
 兜底。主进程建池前经 SimpleCommandProcess._bootstrap_keeper_state 注入。
+
+orphan-guard 通道：intermediate_func 第四参 parent_pid（构造时 os.getpid()）。
+worker 经 forkserver 拉起时 ppid 是 forkserver，主进程死亡不改变它，故守护
+线程须靠该 pid 判定主进程存活（详见 _start_orphan_guard）。
 """
 
 __all__ = [
@@ -338,22 +342,87 @@ ORPHAN_GUARD_INTERVAL_S = 2.0
 SUICIDE_JOIN_TIMEOUT_S = 10
 
 
-def _start_orphan_guard() -> None:
-    """守护线程: 父进程一死就自杀, 避免 worker 变孤儿长期残留。
+def _process_stat(pid: int) -> Optional[tuple]:
+    """读 ``/proc/<pid>/stat`` 的 ``(state, starttime)``；进程不存在或格式异常返回 None。
+
+    starttime（第 22 个字段）用于识别 pid 复用：主进程死后 pid 若被无关进程复用，
+    单看 "/proc 是否存在" 会把新进程误判成主进程还活着。
+    """
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            raw = f.read()
+    except OSError:
+        return None
+    try:
+        # comm 字段可能含空格/括号，从最后一个 ')' 之后切；其后的字段从 stat 第 3 个起。
+        fields = raw.rsplit(b")", 1)[1].split()
+        return fields[0], fields[19]
+    except IndexError:
+        return None
+
+
+def _pid_exists(pid: int) -> bool:
+    """非 /proc 环境下的探活退路（PermissionError 说明进程存在但无权发信号）。"""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _parent_is_gone(pid: int, expected_starttime: Optional[bytes]) -> bool:
+    """主进程是否已退出（含僵尸态 Z）。/proc 不可用（非 Linux）时退化为 kill 探活。"""
+    stat = _process_stat(pid)
+    if stat is None:
+        return not _pid_exists(pid)
+    state, starttime = stat
+    if state in (b"Z", b"X", b"x"):
+        return True
+    return expected_starttime is not None and starttime != expected_starttime
+
+
+def _ttk_parent_pid() -> Optional[int]:
+    """TTK 主进程 pid（``main()`` 注入 ``TTK_PARENT_PID``）；不可用时返回 None。"""
+    raw = os.getenv("TTK_PARENT_PID")
+    if not raw:
+        return None
+    try:
+        pid = int(raw)
+    except ValueError:
+        return None
+    return pid if pid > 0 and pid != os.getpid() else None
+
+
+def _start_orphan_guard(parent_pid: Optional[int] = None) -> None:
+    """守护线程: 主进程一死就自杀, 避免 worker 变孤儿长期残留。
 
     已有保护只覆盖**空闲态** —— worker 阻塞在 ``pipe.recv()`` 时父死会让 recv 抛错从而自杀;
     但正在跑长任务(编译/派发, 可达数百秒)时感知不到, 要等任务结束才发现。历史上出现过
     孤儿 worker/forkserver 堆积吃满内存(``kill -9`` 下 atexit 钩子不会执行)。
 
-    判据用"ppid 是否变化"而非 ``== 1``: 容器/systemd 这类 subreaper 会接管孤儿, ppid 不会变成 1
-    (与 ttk/remote/heartbeat.py 的做法一致)。检查本身极廉价(实测 os.getppid() 约 0.09 微秒),
-    2 秒间隔一天累计开销不到 10 毫秒。
+    关键：worker 由 **forkserver** 拉起时，其直接父进程是 forkserver 而非 TTK 主进程，
+    主进程死亡不会改变 worker 的 ppid（forkserver 因 worker 仍持有 alive fd 而存活），
+    因此**不能只看 ppid**——历史上这里正是漏杀孤儿 worker 的根因。现同时监控
+    ``parent_pid``（主进程）本身：主进程消失/变僵尸/pid 被复用即退出。主进程 pid 由
+    ``SimpleCommandProcess`` 构造时显式传入；缺失时回退 ``TTK_PARENT_PID``。保留 ppid
+    判据覆盖直接 fork 场景（如单测）与 forkserver 意外死亡。
+    检查本身极廉价，2 秒间隔一天累计开销不到 10 毫秒。
     """
+    parent_pid = parent_pid or _ttk_parent_pid()
     original_ppid = os.getppid()
+    expected_starttime = None
+    if parent_pid is not None:
+        stat = _process_stat(parent_pid)
+        if stat is not None:
+            expected_starttime = stat[1]
 
     def _guard():
         while True:
-            if os.getppid() != original_ppid:
+            if os.getppid() != original_ppid or (
+                parent_pid is not None and _parent_is_gone(parent_pid, expected_starttime)
+            ):
                 # 父已死: 不走清理钩子(它们可能依赖已断的管道而卡住), 直接退出。
                 os._exit(1)
             time.sleep(ORPHAN_GUARD_INTERVAL_S)
@@ -376,9 +445,14 @@ def _restore_keeper_snapshots(keeper_state: dict) -> None:
             logging.debug(f"Keeper snapshot restore skipped ({mod_path}): {exc}")
 
 
-def intermediate_func(pipe: "mp.connection.Connection", global_storage, keeper_state: Optional[dict] = None) -> None:
+def intermediate_func(
+    pipe: "mp.connection.Connection",
+    global_storage,
+    keeper_state: Optional[dict] = None,
+    parent_pid: Optional[int] = None,
+) -> None:
     global _process_context
-    _start_orphan_guard()
+    _start_orphan_guard(parent_pid)
     _process_context = ProcessContext(pipe)
     _process_context.report_status(PROCESS_STATUS_CODE.LAUNCHED)  # 0x0114 -> Launched
     _install_crash_diagnostics()
@@ -521,7 +595,9 @@ class SimpleCommandProcess:
         self.parent = context.Process(
             target=intermediate_func,
             name=name,
-            args=(self.child_pipe, get_global_storage(), SimpleCommandProcess._bootstrap_keeper_state),
+            # parent_pid 供 orphan-guard 直接监控主进程存活：worker 经 forkserver
+            # 拉起时 ppid 是 forkserver，主进程死亡不改变它，须显式告知主进程 pid。
+            args=(self.child_pipe, get_global_storage(), SimpleCommandProcess._bootstrap_keeper_state, os.getpid()),
             daemon=daemon,
         )
         self.all_processes.append(self)
