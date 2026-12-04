@@ -4,7 +4,8 @@
       "repo": "https://gitcode.com/cann/ops-transformer.git",
       "ref": "master",
       "tests_paths": [
-        "attention/compressor/tests"
+        "attention/compressor/tests",
+        "attention/quant_lightning_indexer_v2/tests"
       ]
     }
   ],

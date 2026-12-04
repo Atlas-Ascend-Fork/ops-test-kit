@@ -163,12 +163,14 @@ if [ -n "$MODULE" ]; then
             [ -n "$BUILD_PY" ] && [ -x "$BUILD_PY" ] || BUILD_PY="$MIX_PYTHON"
             # python -m build 会被仓库根 build/ 目录遮蔽，构建前清理
             rm -rf "$FIRST_REPO_DIR/build" "$FIRST_REPO_DIR/torch_extension/build"
-            if ! "$BUILD_PY" -c "import build" >/dev/null 2>&1; then
-                log "构建解释器缺少 build 包，尝试安装: ${BUILD_PY}"
-                "$BUILD_PY" -m pip install --quiet build >&2 2>&1 || log "[WARN] 安装 build 失败，后续构建可能失败"
+            build_pythonpath="${MIX_SITE}/build-tools:${PYTHONPATH}"
+            if ! PYTHONPATH="$build_pythonpath" "$BUILD_PY" -c "import build" >/dev/null 2>&1; then
+                log "在 mix 隔离目录安装 build: ${BUILD_PY}"
+                "$BUILD_PY" -m pip install --quiet --target "${MIX_SITE}/build-tools" build >&2 2>&1 \
+                    || die "mix 构建依赖 build 安装失败"
             fi
             log "执行构建命令: ${BUILD_CMD} (cwd=${FIRST_REPO_DIR}, python=${BUILD_PY})"
-            ( cd "$FIRST_REPO_DIR" && PATH="$(dirname "$BUILD_PY"):${PATH}" bash -c "$BUILD_CMD" ) >&2 2>&1 \
+            ( cd "$FIRST_REPO_DIR" && PYTHONPATH="$build_pythonpath" PATH="$(dirname "$BUILD_PY"):${PATH}" bash -c "$BUILD_CMD" ) >&2 2>&1 \
                 || die "构建失败: ${BUILD_CMD}"
             whl="$(find_whl "$FIRST_REPO_DIR")"
             [ -n "$whl" ] || die "构建完成但未找到 whl: ${FIRST_REPO_DIR}"

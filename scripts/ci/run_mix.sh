@@ -68,7 +68,7 @@ channel_mode() {
 
 channel_python() {
     case "$1" in
-        aclnn)      echo "${TORCHNPU_ENV:-$HOME/miniconda3/envs/torchnpu}/bin/python" ;;
+        aclnn)      echo "${ci_python:-${TORCHNPU_ENV:-$HOME/miniconda3/envs/torchnpu}/bin/python}" ;;
         e2e-torch)  echo "${TORCH_PY:-/usr/bin/python3}" ;;
         *) return 1 ;;
     esac
@@ -100,6 +100,14 @@ mkdir -p "$REPO_ROOT/log/mix"
 export MIX_SITE="${MIX_SITE:-/tmp/ttk_mix_site}"
 mkdir -p "$MIX_SITE"
 
+# Use the CI Torch environment for ACLNN mix and for building mix wheels.
+ci_site="${PYENV_CI:-}"
+ci_python=""
+if [[ "${ATOMGIT_ACTIONS:-}" == true && "$ci_site" == */lib/python3.12/site-packages ]]; then
+    ci_python="${ci_site%/lib/python3.12/site-packages}/bin/python3"
+    [ -x "$ci_python" ] || ci_python=""
+fi
+
 for ch in "${CHANNELS[@]}"; do
     case_dir="$(channel_case_dir "$ch")"
     mode="$(channel_mode "$ch")"
@@ -117,6 +125,24 @@ for ch in "${CHANNELS[@]}"; do
         export PATH="$HOME/.local/bin:$PATH"
     else
         export PYTHONPATH="${MIX_SITE}${PYTHONPATH:+:$PYTHONPATH}"
+        if [ -n "$ci_python" ]; then
+            # Supply missing TBE dependencies within the ACLNN mix environment.
+            aclnn_site="${MIX_SITE}/aclnn"
+            export PYTHONPATH="${aclnn_site}:${PYTHONPATH}"
+            if [ "$DRY_RUN" != "1" ]; then
+                missing_deps=()
+                for dependency in attrs==26.1.0 decorator==5.3.1 psutil==7.2.2 scipy==1.13.1; do
+                    if ! "$py" -c 'import importlib.util, sys; sys.exit(importlib.util.find_spec(sys.argv[1]) is None)' \
+                        "${dependency%%==*}"; then
+                        missing_deps+=("$dependency")
+                    fi
+                done
+                if [ "${#missing_deps[@]}" -gt 0 ]; then
+                    "$py" -m pip install --target "$aclnn_site" --no-deps "${missing_deps[@]}" \
+                        || die "ACLNN mix 的 TBE 依赖安装失败"
+                fi
+            fi
+        fi
     fi
 
     export MIX_PYTHON="$py"
@@ -125,7 +151,8 @@ for ch in "${CHANNELS[@]}"; do
     if [ "$DRY_RUN" = "1" ]; then
         plugin="<from examples/case_store/${case_dir}/mix_sources.json>"
     else
-        plugin="$(bash "$_SDIR/prepare_mix_assets.sh" "$ch")" || die "${ch} 的 mix 资产准备失败"
+        plugin="$(MIX_BUILD_PYTHON="${MIX_BUILD_PYTHON:-$ci_python}" bash "$_SDIR/prepare_mix_assets.sh" "$ch")" \
+            || die "${ch} 的 mix 资产准备失败"
         [ -n "$plugin" ] || die "${ch} 未获取到 --plugin 路径"
     fi
     export MIX_PLUGIN="$plugin"
