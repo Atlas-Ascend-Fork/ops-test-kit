@@ -38,6 +38,29 @@ def restore_root_logger():
     root.setLevel(level)
 
 
+@pytest.fixture(autouse=True)
+def isolate_cann_capture():
+    """每例隔离 CANN stdout 捕获的进程级全局状态。
+
+    `_CAPTURE_STATE` 是模块级全局：外部 `ASCEND_SLOG_PRINT_TO_STDOUT=1` 时，
+    不涉及打屏的用例（如 test_per_case_*）调用 default_logging_config 也会
+    挂载镜像且不复位，其 real_fd 指向本用例 capfd 的临时 fd；下一用例复用
+    该状态会把打屏写到已失效的 fd——capfd 读不到（真实打屏却仍可见）。
+    用例前后强制复位并还原 fd 1，杜绝跨用例污染。
+    """
+    from ttk.core_modules.common import logging as ttk_logging
+
+    fd_backup = os.dup(1)
+    ttk_logging._reset_stdout_capture()
+    os.dup2(fd_backup, 1)
+    try:
+        yield
+    finally:
+        ttk_logging._reset_stdout_capture()
+        os.dup2(fd_backup, 1)
+        os.close(fd_backup)
+
+
 def test_main_process_writes_no_file(tmp_path, restore_root_logger):
     """主进程/引导（testcase_name=None）：不产生任何日志文件。"""
     default_logging_config(file_handler=True, log_dir=str(tmp_path))
