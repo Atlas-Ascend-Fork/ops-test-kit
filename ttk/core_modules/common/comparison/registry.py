@@ -96,18 +96,30 @@ class _TopK:
     各块先局部 top-K（argpartition），全局 top-K 必在诸块 top-K 的并集内；
     块按全局升序进队 → 拼接后整体 stable argsort(-key) 与全量
     argsort(-key, kind='stable') 的排序一致（除非并列值在块边界被
-    argpartition 任意取舍——并列位展示顺序可能与全量实现不同，判定不受影响）。"""
+    argpartition 任意取舍——并列位展示顺序可能与全量实现不同，判定不受影响）。
 
-    __slots__ = ("k", "_keys", "_idxs")
+    候选满 k 个后记下当前第 k 大 key，后续各块低于它的元素直接丢弃
+    （不可能进全局 top-K），等于它的保留，并列仍由索引升序定夺。"""
+
+    __slots__ = ("k", "_keys", "_idxs", "_thresh")
 
     def __init__(self, k: int):
         self.k = k
         self._keys, self._idxs = [], []
+        self._thresh = None  # 当前第 k 大 key；候选不足 k 个时为 None
 
     def add(self, key: np.ndarray, idx: np.ndarray):
         """key/idx：本块的 (排序键, 全局索引)，idx 需升序。"""
         if key.size == 0:
             return
+        if self._thresh is not None:
+            # 先按阈值筛再排序：浮点输出几乎逐元素都有偏差，cross_check 每块
+            # 进来的键是整块 CHUNK_SIZE 个，不筛则每块都要做一次整块 argsort
+            keep = key >= self._thresh
+            if not keep.all():
+                key, idx = key[keep], idx[keep]
+                if key.size == 0:
+                    return
         if key.size > self.k:
             # stable argsort 截前 k：并列键按索引升序取舍——块间拼接后全局
             # stable 排序与全量 argsort(-key, kind='stable') 完全一致（含并列，
@@ -117,6 +129,20 @@ class _TopK:
             key, idx = key[order], idx[order]
         self._keys.append(key)
         self._idxs.append(idx)
+        if sum(a.size for a in self._keys) >= self.k:
+            self._prune()
+
+    def _prune(self):
+        """候选收缩到前 k 个，并更新阈值。"""
+        key = np.concatenate(self._keys)
+        if key.size == 0:
+            return
+        idx = np.concatenate(self._idxs)
+        order = np.argsort(-key, kind="stable")[: self.k]
+        self._keys, self._idxs = [key[order]], [idx[order]]
+        thresh = float(self._keys[0][-1])
+        if not np.isnan(thresh):  # NaN 键排在末尾：此时非 NaN 候选不足 k 个，不设阈值
+            self._thresh = thresh
 
     def result(self):
         """全局 top-K 索引（worst-first）；无候选返回 None。"""

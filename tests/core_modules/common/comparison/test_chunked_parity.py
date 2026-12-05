@@ -12,6 +12,8 @@
 每个判据保留**改写前的旧全量实现**作为基准，在 CHUNK_SIZE±1000 两侧与分块
 实现对拍：判定/precision/计数精确相等，diff 前 K 位逐位一致；cross_check 的
 mere/rmse 为 float64 分块累加（与全量 fp32 mean 有 ~1e-7 相对漂移，approx 对比）。
+走 _TopK 的判据（mix_tolerance / cross_check）另加跨 3 块以上的规模：top-K
+收集的阈值筛选从第 2 块起生效，多块下也要与全量实现一致。
 """
 
 import numpy as np
@@ -185,7 +187,8 @@ def _ref_cross(t, g, b, sv, limits):
 # mix_tolerance
 # ---------------------------------------------------------------------------
 _MIX = {"rtol": 2**-10, "atol": 2**-16, "required_matched_ratio": 0.99, "max_abs_error_limit": 1e-2}
-_MIX_SIZES = (CHUNK_SIZE - 1000, CHUNK_SIZE + 1000)
+_MULTI_CHUNK_N = 3 * CHUNK_SIZE + 1000
+_MIX_SIZES = (CHUNK_SIZE - 1000, CHUNK_SIZE + 1000, _MULTI_CHUNK_N)
 
 
 @pytest.mark.parametrize("n", _MIX_SIZES)
@@ -205,7 +208,7 @@ def test_mix_parity_partial_fail(n):
 @pytest.mark.parametrize("n", _MIX_SIZES)
 def test_mix_parity_all_fail_and_special(n):
     g = np.ones(n, dtype=np.float32)
-    a = np.full(n, 1.5, dtype=np.float32)  # 全超差 → top-K 归并路径
+    a = np.full(n, 1.5, dtype=np.float32)  # 全超差且键全相等 → top-K 归并，阈值筛不掉任何键
     _, _, ref_pass, ref_idx = _ref_mix(a, g, **_MIX)
     r = _make("mix_tolerance", a, g, _MIX).compare_impl()
     assert ref_pass is False
@@ -345,7 +348,7 @@ _CC_LIMITS = {"mare": 5.0, "mere": 1.5, "rmse": 1.5}
 _CC_PARAMS = {"level": "L1", "mare_ratio": 5.0, "mere_ratio": 1.5, "rmse_ratio": 1.5, **_CC_SV}
 
 
-@pytest.mark.parametrize("n", [CHUNK_SIZE - 1000, CHUNK_SIZE + 1000])
+@pytest.mark.parametrize("n", [CHUNK_SIZE - 1000, CHUNK_SIZE + 1000, _MULTI_CHUNK_N])
 def test_cross_parity_mixed(n):
     rng = np.random.default_rng(44)
     g = rng.standard_normal(n).astype(np.float32)

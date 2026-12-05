@@ -108,10 +108,15 @@ def ulp_monotone_key(bits: np.ndarray, sign_mask, ones_mask) -> np.ndarray:
 
     fp16 例：-inf(0xFC00)→0x03FF … -0.0(0x8000)→0x7FFF < +0.0(0x0000)→0x8000
     … subnormal … +inf(0x7C00)→0xFC00。|Δkey| 即两值间隔的可表示值个数。
-    where 的两分支对全量元素都求值：被丢弃分支的 uint 回绕无副作用。
+
+    正数区 bits+sign_mask 即 bits^sign_mask，负数区 ones_mask-bits 即 ~bits，
+    统一写成 bits ^ (sign_mask | 算术右移符号位)：右移结果正数区为 0、负数区
+    为 -1。不用 np.where：它走掩码内循环，大数组下比纯位运算慢两个数量级。
     """
-    neg = bits >= sign_mask  # 符号位置 1 = 负数区
-    return np.where(neg, ones_mask - bits, bits + sign_mask)
+    signed = bits.view(f"i{bits.dtype.itemsize}")
+    mask = np.right_shift(signed, bits.dtype.itemsize * 8 - 1)
+    np.bitwise_or(mask, np.asarray(sign_mask, dtype=bits.dtype).view(mask.dtype), out=mask)
+    return np.bitwise_xor(signed, mask).view(bits.dtype)
 
 
 def _canonical_dtype(dtype) -> str:
@@ -151,11 +156,12 @@ class UlpPairScan:
 
     def update(self, left_key: np.ndarray, right_key: np.ndarray, finite: np.ndarray, sub_dtype):
         """单块更新：left/right 为本块单调键，finite 为双方皆有限的掩码。"""
-        pos = np.flatnonzero(finite)
-        if pos.size == 0:
+        if not finite.any():
             return
-        dist = np.abs(left_key[pos].astype(sub_dtype) - right_key[pos].astype(sub_dtype))
-        self.max_ulp = max(self.max_ulp, int(dist.max()))
+        # 距离恒 ≥ 0，非有限位不参与 max；减法升位承载防 uint 回绕
+        dist = np.subtract(left_key, right_key, dtype=sub_dtype)
+        np.abs(dist, out=dist)
+        self.max_ulp = max(self.max_ulp, int(np.max(dist, where=finite, initial=0)))
 
 
 def scan_ulp_triplet(t, g, b, output_dtype, golden_is_third_party: bool = False) -> dict:
