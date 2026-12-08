@@ -17,6 +17,7 @@ from ttk.core_modules.common.testcase.batch import resolve_deterministic_level
 
 from ...common.invoke import Invoke
 from ..utils import compute_output_md5, finalize_det_status, prepare_device_args, resolve_npu_preprocess_hook
+from .node_naming import unique_node_name
 
 WARMUP_COUNT = 1
 
@@ -226,22 +227,6 @@ def execute_tf_graph(
 # ── 图网络构造与执行 ────────────────────────────────────────────
 
 
-def _unique_node_name(api_func, graph_tag):
-    """按用例唯一化的算子节点 name kwargs；API 不接受 name 或无 tag 时为空。
-
-    npu_device 动态 shape 图的 GE 会话模型缓存按算子节点名复用（graph_id
-    与函数名/rank/dtype/常量无关），批跑复用进程时同名节点会命中其它用例
-    已编译的模型导致常量串台；注入唯一 name 迫使 graph_id 错开。
-    """
-    if not graph_tag:
-        return {}
-    import inspect
-
-    if "name" in inspect.signature(api_func).parameters:
-        return {"name": f"{getattr(api_func, '__name__', 'op')}_tta_{graph_tag}"}
-    return {}
-
-
 class TfGraphWrapper:
     """tf.function 图包装：-c 静态 input_signature（固定 shape），-d 动态
     （None 维）；raw_ops 按参数名绑 kwargs 传入 trace。"""
@@ -340,7 +325,7 @@ class TfGraphWrapper:
             elif call_kwargs and name in call_kwargs:
                 closure_values[name] = call_kwargs[name]
 
-        node_kwargs = _unique_node_name(api_func, graph_tag)
+        node_kwargs = unique_node_name(api_func, graph_tag)
 
         def wrapper(*args):
             kwargs = dict(zip(tensor_names, args))

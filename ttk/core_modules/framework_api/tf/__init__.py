@@ -10,7 +10,7 @@
 
 """
 tf 框架子包 —— Adapter + 域文件（api_loader / param_extractor /
-tensor_binding / eager_runner / graph_runner）。
+tensor_binding / node_naming / eager_runner / graph_runner）。
 
 包导入即完成 L1 张量构造注册（tensor_binding → common/backend/framework_hooks）。
 顶层零 torch/torch_npu import（结构测试钉住）。

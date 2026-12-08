@@ -55,13 +55,17 @@ def _wrap_eager_npu(resolved, api_name):
     """NPU eager：tf.function(autograph=False) 包装，使算子经 GE 编译在 NPU 执行
     （npu_device 只对 tf.function 内的 op 触发 NPU 分发，裸 eager 落 CPU）。
 
+    - 节点名经 node_naming.unique_node_name 按用例唯一化（tag 自增）：eager 图
+      与 cst/dyn 图共用 GE session，同名节点会命中其它用例已加载的常量；
     - raw_ops 按参数名绑 kwargs（tf.raw_ops 只收关键字）；
     - Resource* 的 Variable 在 trace 内换 .handle（op 边界解引用会挂类型校验）；
     - 无输出有状态 op trace 下返回 Operation，tf.function 拒绝 → 置 None。"""
     import tensorflow as tf
 
+    from .node_naming import unique_node_name
     from .param_extractor import resource_param_names
 
+    node_kwargs = unique_node_name(resolved, None)
     try:
         sig = inspect.signature(resolved)
         param_names = [
@@ -78,7 +82,7 @@ def _wrap_eager_npu(resolved, api_name):
         names = param_names
 
         def wrapper(*args, **kwargs):
-            call_kwargs = {}
+            call_kwargs = dict(node_kwargs)
             for i, name in enumerate(names):
                 if i < len(args) and args[i] is not None:
                     call_kwargs[name] = args[i]
