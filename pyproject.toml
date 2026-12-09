@@ -82,6 +82,8 @@ build_py = "ttk._version.BuildPyWithBuild"
     "core_modules/**/*.json",
     "core_modules/geir/templates/*.j2",
     "core_modules/kernel/compile/ascendc_kernels/*.cpp",
+    # Verbatim mc2 helpers: loaded by path, and david_ds is an implicit namespace package.
+    "core_modules/mc2/reffunc/**/*.py",
     "config/*.yaml",
     "remote/server/*.yaml",
 ]
@@ -92,6 +94,9 @@ target-version = "py38"
 extend-exclude = [
     "examples",
     "ops-decoupling-workspace",
+    # Verbatim operator-side helpers: kept byte-for-byte so the mc2 verdicts match the
+    # reference implementation, so they are not restyled here.
+    "ttk/core_modules/mc2/reffunc",
 ]
 
 [tool.ruff.lint]

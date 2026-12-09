@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+# -*- coding: UTF-8 -*-
+# Copyright (c) 2026 Huawei Technologies Co., Ltd.
+# This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+# CANN Open Software License Agreement Version 2.0 (the "License").
+# Please refer to the License for details. You may not use this file except in compliance with the License.
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+# See LICENSE in the root of the software repository for the full text of the License.
+
+"""MC2 run orchestration: parse the table, map devices, dispatch one scene."""
+
+import logging
+import os
+from typing import Any, Dict, List
+
+from .devices import resolve_device_ids
+from .scenes import get_scene, is_implemented
+from .xlsx_case import load_cases
+
+__all__ = ["Mc2Instance", "Mc2RunConfig"]
+
+
+class Mc2RunConfig:
+    """Everything one ``ttk mc2`` invocation needs, mirroring the reference CLI."""
+
+    __slots__ = (
+        "xlsx",
+        "sheet",
+        "indexes",
+        "scene",
+        "world_size",
+        "soc",
+        "ep",
+        "tp",
+        "master_ip",
+        "master_port",
+        "server_num",
+        "server_index",
+        "dev_num",
+        "weight_same",
+        "comm_mode",
+        "recheck_num",
+        "recheck_base_seed",
+        "recheck_level",
+        "devices",
+        "dry_run",
+    )
+
+    def __init__(self, **kwargs: Any):
+        for name in self.__slots__:
+            setattr(self, name, kwargs.get(name))
+
+    def flag_fields(self) -> Dict[str, Any]:
+        """The CLI-derived fields the reference copies onto every case."""
+        return {
+            "soc": self.soc,
+            "master_ip": self.master_ip,
+            "master_port": self.master_port,
+            "server_num": self.server_num,
+            "server_index": self.server_index,
+            "dev_num": self.dev_num,
+            "weight_same": self.weight_same,
+            "scene": self.scene,
+            "world_size": self.world_size,
+            "ep_size": self.ep,
+            "tp_size": self.tp,
+            "comm_engine": _comm_engine(self.scene, self.soc),
+            "comm_type": 0,
+        }
+
+
+def _comm_engine(scene: str, soc: str, comm_mode: str = "") -> int:
+    """Communication engine id, mirroring the reference's ``get_comm_engine``.
+
+    The reference defaults to 2 on 910D (AI CPU) and 0 elsewhere; using 0 on 910D
+    hangs the fused call rather than failing, so this has to match.
+    """
+    default = 2 if soc == "910D" else 0
+    if not comm_mode or comm_mode == "None":
+        return default
+    if comm_mode in ("ccu", "aiv_urma"):
+        return 6
+    if comm_mode in ("aicpu", "ai_cpu"):
+        return 2
+    return default
+
+
+class Mc2Instance:
+    """One mc2 run."""
+
+    def __init__(self, config: Mc2RunConfig):
+        self.config = config
+        self.cases: List[Dict[str, Any]] = []
+        self.device_ids: List[int] = []
+
+    # ── stages ──
+
+    def prepare(self) -> None:
+        """Validate the scene, read the table and resolve rank -> device."""
+        scene = get_scene(self.config.scene)
+        if scene.multi_rank and int(self.config.world_size or 0) < 2:
+            raise ValueError(f"scene {scene.name!r} needs --world-size >= 2")
+        if not os.path.isfile(self.config.xlsx):
+            raise FileNotFoundError(f"case table not found: {self.config.xlsx}")
+
+        op_name = os.path.basename(self.config.xlsx).split(".")[0]
+        self.cases = load_cases(
+            self.config.xlsx,
+            self.config.sheet,
+            self.config.indexes,
+            op_name=op_name,
+            flags=self.config.flag_fields(),
+        )
+        logging.info("[mc2] %d case(s) from %s/%s", len(self.cases), self.config.xlsx, self.config.sheet)
+
+        world_size = int(self.config.world_size or 1)
+        physical = self._physical_devices()
+        self.device_ids = resolve_device_ids(self.config.devices, world_size, physical)
+        logging.info("[mc2] rank -> device: %s", self.device_ids)
+
+    def execute(self) -> int:
+        """Run the scene.  Returns a process exit code."""
+        from .runner import SceneRun, run_by_scene
+
+        if self.config.dry_run:
+            self._report_dry_run()
+            return 0
+        if not is_implemented(self.config.scene):
+            raise NotImplementedError(
+                f"scene {self.config.scene!r} is not implemented yet; "
+                "P1 covers one_hccl_cpu / one_hccl_npu / one_hccl_graph"
+            )
+        errors = run_by_scene(
+            SceneRun(
+                scene=self.config.scene,
+                cases=self.cases,
+                device_ids=self.device_ids,
+                world_size=int(self.config.world_size or 1),
+                weight_same=int(self.config.weight_same or 0),
+                ep=int(self.config.ep or 0),
+                tp=int(self.config.tp or 0),
+                comm_engine=_comm_engine(self.config.scene, self.config.soc, self.config.comm_mode or ""),
+                soc=self.config.soc or "910B",
+                recheck_num=int(self.config.recheck_num or 0),
+                recheck_base_seed=int(self.config.recheck_base_seed or 1000),
+            )
+        )
+        if errors:
+            for rank, detail in sorted(errors.items()):
+                logging.error("[mc2] rank%d failed:\n%s", rank, detail)
+            return 1
+        return 0
+
+    # ── helpers ──
+
+    @staticmethod
+    def _physical_devices() -> List[int]:
+        """Cards this host exposes, ascending.  Empty when detection is unavailable."""
+        try:
+            from ttk.core_modules.common.device.dsmi import DSMIInterface
+
+            count = int(DSMIInterface().get_device_count())
+        except Exception:  # noqa: BLE001 - no driver / no card is not an error here
+            return list(range(int(os.environ.get("TTK_MC2_ASSUMED_DEVICES", "0"))))
+        return list(range(count))
+
+    def _report_dry_run(self) -> None:
+        scene = get_scene(self.config.scene)
+        print(f"scene      : {scene.name}  ({scene.summary})")
+        print(f"stage      : {scene.stage}  implemented={is_implemented(scene.name)}")
+        print(f"xlsx       : {self.config.xlsx}")
+        print(f"sheet      : {self.config.sheet}")
+        print(f"--ti       : {list(self.config.indexes)}")
+        print(f"world_size : {self.config.world_size}")
+        print(f"devices    : rank -> {self.device_ids}")
+        print(f"cases      : {len(self.cases)}")
+        for index, case in enumerate(self.cases, 1):
+            print(f"  [{index}] {case.get('case_name')}  op={case.get('op_name')}  bin={case.get('bin_name')}")

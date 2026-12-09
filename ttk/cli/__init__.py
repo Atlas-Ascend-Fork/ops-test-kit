@@ -8,6 +8,7 @@ from ttk.cli.geir import register_geir_command
 from ttk.cli.info import register_info_command
 from ttk.cli.kernel import register_kernel_command
 from ttk.cli.list_cmd import register_list_command
+from ttk.cli.mc2 import register_mc2_command
 
 
 def main():
@@ -66,9 +67,9 @@ class _ErrorAwareArgumentParser(argparse.ArgumentParser):
 
 # 四测试模式：`<mode> help` 别名 + 裸 `<mode>` 打分组 help + 参数级 --help 后缀。
 # 展示序 = 架构分层序（kernel 算子层 → geir GE 图 → aclnn 引擎 API → e2e 框架层）。
-_MODE_COMMANDS = ("kernel", "geir", "aclnn", "e2e")
+_MODE_COMMANDS = ("kernel", "geir", "aclnn", "e2e", "mc2")
 # 全部子命令：`<cmd> help` 别名（list 的 -i required 陷阱同样需要预路由）
-_SUBCOMMANDS = ("kernel", "geir", "aclnn", "e2e", "info", "list")
+_SUBCOMMANDS = ("kernel", "geir", "aclnn", "e2e", "mc2", "info", "list")
 
 
 def build_parser():
@@ -94,6 +95,7 @@ def build_parser():
         "geir": register_geir_command(subparsers),
         "aclnn": register_aclnn_command(subparsers),
         "e2e": register_e2e_command(subparsers),
+        "mc2": register_mc2_command(subparsers),
         "info": register_info_command(subparsers),
         "list": register_list_command(subparsers),
         "help": register_help_command(subparsers),

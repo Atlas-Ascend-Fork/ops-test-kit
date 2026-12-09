@@ -17,14 +17,11 @@ _run_profile / _run_profile_multi_device 编排 eager/graph 模式与 golden 生
 """
 
 import contextlib
-import copy
 import gc
 import json
 import logging
 import os
 import shutil
-import sys
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -50,7 +47,7 @@ from ..common.comparison.resolve import PROMOTE_GOLDEN_TOKENS, resolve_tolerance
 from ..common.invoke import golden_mode
 from ..common.logging import build_single_log_dir, default_logging_config
 from ..common.plugin import SpecResolver
-from ..common.process import DeviceLock, MultiDeviceLock, gate_host_memory, process_context
+from ..common.process import DeviceLock, gate_host_memory, process_context
 from ..common.result import NO_PROF_DETAIL, format_xpu_metrics
 from ..common.xpu import preparing_outputs_only
 from .adapter import adapter_for_testcase
@@ -71,17 +68,6 @@ from .utils import (
     resolve_npu_preprocess_hook,
 )
 from .xpu import e2e_xpu_input_dtypes, e2e_xpu_input_names, e2e_xpu_inputs
-
-
-def _stage_rank_inputs(testcase, switches, backend, plan, rank_template, ndev, tmp_dir):
-    """逐 rank 生成输入并汇成 inputs.npz（rank 特异种子 + 跨 rank 共享位对齐）。
-
-    实现位于 torch/rank_inputs.py（多卡为 torch 专属通路），惰性
-    import 避免 TF 通路加载 torch 子包。
-    """
-    from .torch.rank_inputs import stage_rank_inputs
-
-    return stage_rank_inputs(testcase, switches, backend, plan, rank_template, ndev, tmp_dir)
 
 
 def _should_run_eager(switches) -> bool:
@@ -264,8 +250,6 @@ def run(testcase, device_grant_events, device_granted_indices, dev_id, is_multi_
         device_grant_events: dict of device_id → Manager().Event()
         device_granted_indices: dict of device_id → Manager().Value('i', -1)
         dev_id: device ID (passed as kwarg by ProcessGroup)
-        is_multi_device: whether this is a multi-device task
-        device_ids: list of device IDs for multi-device tasks
 
     Returns:
         FrameworkApiReturnStructure
@@ -296,15 +280,8 @@ def run(testcase, device_grant_events, device_granted_indices, dev_id, is_multi_
         backend = _get_or_create_backend(switches)
         deterministic_level = resolve_deterministic_level(switches, testcase)
         _ensure_deterministic_level(process_ctx, backend, testcase, deterministic_level)
-        if is_multi_device and device_ids:
-            testcase.device_ids = tuple(device_ids)
-            _run_profile_multi_device(
-                testcase, backend, device_grant_events, device_granted_indices, device_ids, switches, return_struct
-            )
-        else:
-            _run_profile(
-                testcase, backend, device_grant_events, device_granted_indices, dev_id, switches, return_struct
-            )
+        # Multi-device runs go through `ttk mc2`; this path is single-device only.
+        _run_profile(testcase, backend, device_grant_events, device_granted_indices, dev_id, switches, return_struct)
     except Exception as e:
         logging.error(f"[{testcase.testcase_name}] Error: {e}", exc_info=True)
         # eager 列与镜像列共用同一份 _attach_plog_errors 产物（两列恒同值）
@@ -391,158 +368,6 @@ def _collect_sim_report(testcase, switches):
         maybe_generate_sim_report(switches, case_path, case_path)
 
 
-def _check_multi_device_preconditions(testcase, return_struct):
-    """多卡前置校验：torch 独占（hccl 生态）+ param plan + 动态槽不支持。
-
-    tf 用例显式 FAIL-fast，而非 worker 内 torch import 崩溃。
-    返回 (plan, early)。
-    """
-    framework = adapter_for_testcase(testcase).framework
-    if framework != "torch":
-        logging.error(
-            f"[{testcase.testcase_name}] multi-device (hccl) supports torch only, "
-            f"got framework={framework} ({testcase.api_name})"
-        )
-        return_struct.eager_precision = "MULTI_DEVICE_UNSUPPORTED_FOR_FRAMEWORK"
-        return_struct.precision_status = "FAIL"
-        return None, True
-
-    plan = testcase.get_param_plan()
-    if plan is None:
-        return_struct.eager_precision = "PARAM_PLAN_FAILURE"
-        return_struct.precision_status = "FAIL"
-        logging.error(f"[{testcase.testcase_name}] Cannot resolve param plan for {testcase.api_name}")
-        return None, True
-
-    if tuple(getattr(testcase, "dyn_input_slot_indexes", ()) or ()):
-        return_struct.eager_precision = "MULTI_DEVICE_UNSUPPORTED_FOR_DYN_SHAPE"
-        return_struct.precision_status = "FAIL"
-        logging.error(f"[{testcase.testcase_name}] -1 dynamic slots are not supported in multi-device mode")
-        return None, True
-    return plan, False
-
-
-def _generate_multi_device_inputs(testcase, switches, backend, plan, process_ctx, return_struct):
-    """父进程侧输入生成：raw_inputs（生成阶段产物/失败快速通道）+ per-rank 声明态模板。
-
-    比对在 rank worker 进程内完成，raw_inputs 不再作为父进程 golden 回退
-    基准，仅承载输入生成阶段的失败语义。返回 (rank_template, raw_inputs, early)。
-    """
-    process_ctx.notify_status("OnGenInput")
-    # per-rank 生成走声明态模板深拷贝（generate_inputs 会覆写槽表），
-    # 防共享 testcase 被逐 rank 覆写。
-    rank_template = copy.deepcopy(testcase)
-    try:
-        raw_inputs = generate_inputs(testcase, switches, backend, plan)
-    except Exception:
-        logging.exception(f"[{testcase.testcase_name}] Input generation failure")
-        return_struct.eager_precision = "INPUT_GEN_FAILURE"
-        return_struct.precision_status = "FAIL"
-        return None, None, True
-    return rank_template, raw_inputs, False
-
-
-def _run_rank_subprocess(testcase, switches, plan, input_path, tmp_dir, device_ids, return_struct):
-    """拉起 rank 子进程组（torch/multi_device.py 脚本直启）并守错。
-
-    父进程以 proc_timeout 看护总时长（覆盖 rank ready / HCCL init / 执行段，
-    与 Task 级 proc_timeout 语义对齐），超时杀 launcher 并落 MULTI_DEVICE_TIMEOUT
-    ——launcher 被 kill 后其 rank 孙进程由自身 HCCL init timeout 兜底退出。
-    失败保留 tmp_dir 现场（rc≠0 路径）；超时/无结果文件路径清理 tmp_dir。
-    返回 (result_path, early)。
-    """
-    import subprocess
-
-    script_path = os.path.join(os.path.dirname(__file__), "torch", "multi_device.py")
-    result_path = os.path.join(tmp_dir, "result.npz")
-    error_path = os.path.join(tmp_dir, "error.txt")
-    proc_timeout = int(getattr(switches, "proc_timeout", 0) or 3600)
-
-    plan_info = {
-        "api_name": testcase.api_name,
-        "overload_index": plan.overload_index,
-        "output_tensor_indexes": testcase.output_tensor_indexes,
-        "attributes": testcase.attributes or {},
-        "golden_disabled": str(getattr(testcase, "golden_api", "") or "").lower() == "disable",
-        "tensor_dtypes": list(testcase.tensor_dtypes) if testcase.tensor_dtypes else [],
-        "remark": testcase.remark or "",
-        "tensor_view_shapes": list(testcase.tensor_view_shapes) if testcase.tensor_view_shapes else [],
-        "testcase_name": getattr(testcase, "testcase_name", ""),
-        "deterministic_level": resolve_deterministic_level(switches, testcase),
-        "proc_timeout": proc_timeout,
-    }
-
-    plan_path = os.path.join(tmp_dir, "plan.json")
-    with open(plan_path, "w") as f:
-        json.dump(plan_info, f)
-
-    env = os.environ.copy()
-    env["TTK_E2E_INPUT"] = input_path
-    env["TTK_E2E_PLAN"] = plan_path
-    env["TTK_E2E_RESULT"] = result_path
-    env["TTK_E2E_ERROR"] = error_path
-    env["TTK_E2E_DEVICES"] = ",".join(str(d) for d in device_ids)
-    env["TTK_E2E_NDEV"] = str(len(device_ids))
-    # Pass graph mode to worker: "dynamic"/"static"/"" (multi-device HCCL graph path,
-    # mirrors single-device execute_graph driven by -d/-c switches).
-    graph_mode = ""
-    if switches.dyn_switches.enabled:
-        graph_mode = "dynamic"
-    elif switches.cst_switches.enabled:
-        graph_mode = "static"
-    env["TTK_E2E_GRAPH_MODE"] = graph_mode
-    # Pass plugin path to worker so it can load per-operator golden specs.
-    if switches.plugin_path:
-        env["TTK_E2E_PLUGIN"] = ",".join(str(p_) for p_ in switches.plugin_path)
-
-    cmd = [sys.executable, script_path]
-    logging.info(f"E2E multi-device: running {cmd} with devices={device_ids} graph_mode={graph_mode or 'none'}")
-
-    try:
-        proc = subprocess.run(
-            cmd, env=env, capture_output=True, text=True, errors="replace", check=False, timeout=proc_timeout
-        )
-        if proc.returncode != 0:
-            err_msg = proc.stderr[-2000:] if proc.stderr else "unknown"
-            if os.path.exists(error_path):
-                with open(error_path) as f:
-                    err_msg = f.read()[:3000]
-            # 部分 torch 版本退出阶段有析构崩溃（rc=-6）但结果已写出：
-            # 优先采用实际结果，避免误判 FAIL。
-            fallback_used = False
-            if os.path.exists(result_path):
-                try:
-                    _loaded = np.load(result_path, allow_pickle=True)
-                    if "precision_0" in _loaded.files and "pass_0" in _loaded.files:
-                        logging.warning(
-                            f"E2E worker rc={proc.returncode} but result.npz written; "
-                            f"using fallback result (worker exit crash ignored)."
-                        )
-                        fallback_used = True
-                except Exception:  # noqa: S110
-                    pass
-            if not fallback_used:
-                logging.error(f"E2E multi-device worker failed (rc={proc.returncode}): {err_msg}")
-                logging.error(f"E2E stderr: {proc.stderr[-2000:] if proc.stderr else 'none'}")
-                logging.error(f"E2E tmp_dir preserved: {tmp_dir}")
-                return_struct.eager_precision = f"MULTI_DEVICE_FAILED: {err_msg}"
-                return_struct.precision_status = "FAIL"
-                return None, True
-    except subprocess.TimeoutExpired:
-        with contextlib.suppress(Exception):
-            shutil.rmtree(tmp_dir)
-        return_struct.eager_precision = "MULTI_DEVICE_TIMEOUT"
-        return_struct.precision_status = "FAIL"
-        return None, True
-    if not os.path.exists(result_path):
-        with contextlib.suppress(Exception):
-            shutil.rmtree(tmp_dir)
-        return_struct.eager_precision = "NO_OUTPUT"
-        return_struct.precision_status = "FAIL"
-        return None, True
-    return result_path, False
-
-
 def _read_worker_results(testcase, switches, tmp_dir, result_path, return_struct):
     """读回 rank worker 结果并收尾（比对在 rank worker 进程内完成）。
 
@@ -604,50 +429,6 @@ class _ProfileContext:
     xpu_dispatch: object = None
     xpu_outputs: object = None
     xpu_results: object = None
-
-
-def _run_profile_multi_device(
-    testcase, backend, device_grant_events, device_granted_indices, device_ids, switches, return_struct
-):
-    """多卡（HCCL 通信类算子）编排：per-rank 输入 → rank 子进程组执行 → 结果读回。
-
-    rank 侧经 torch/multi_device.py 脚本直启（subprocess，非 pickled target）；
-    比对在 rank worker 进程内完成（torch.isclose，bf16 兼容），父进程直采
-    结果行。步骤函数返回 early=True 表示用例已收尾。
-    """
-    plan, early = _check_multi_device_preconditions(testcase, return_struct)
-    if early:
-        return
-
-    process_ctx = process_context()
-    rank_template, _raw_inputs, early = _generate_multi_device_inputs(
-        testcase, switches, backend, plan, process_ctx, return_struct
-    )
-    if early:
-        return
-
-    process_ctx.notify_status("OnAcquireLock")
-    use_device = backend.has_device()
-    with MultiDeviceLock(
-        process_ctx,
-        device_ids,
-        use_device=use_device,
-        grant_events=device_grant_events,
-        granted_indices=device_granted_indices,
-    ):
-        process_ctx.notify_status("OnProfilingPrint")
-        _profiling_print(testcase, backend, device_ids[0], switches)
-
-        process_ctx.notify_status("OnProfiling")
-
-        tmp_dir = tempfile.mkdtemp(prefix="ttk_e2e_md_")
-        input_path = _stage_rank_inputs(testcase, switches, backend, plan, rank_template, len(device_ids), tmp_dir)
-        result_path, early = _run_rank_subprocess(
-            testcase, switches, plan, input_path, tmp_dir, device_ids, return_struct
-        )
-        if early:
-            return
-        _read_worker_results(testcase, switches, tmp_dir, result_path, return_struct)
 
 
 def _explicit_promote_slots(tol):

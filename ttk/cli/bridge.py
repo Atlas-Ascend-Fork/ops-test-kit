@@ -149,12 +149,9 @@ def _apply_devices(sw, spec, dev_count=None):
 
 
 def _parse_ids(token: str):
-    if re.fullmatch(r"\d+", token):
-        return {int(token)}
-    m = re.fullmatch(r"(\d+)-(\d+)", token)
-    if m:
-        return set(range(int(m.group(1)), int(m.group(2)) + 1))
-    raise ValueError(f"invalid device id expression: {token!r}")
+    from ttk.utilities.device_ids import parse_ids
+
+    return parse_ids(token)
 
 
 def _apply_compare_dump_args(sw, args):

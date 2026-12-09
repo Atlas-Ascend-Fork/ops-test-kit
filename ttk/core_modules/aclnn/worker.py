@@ -60,7 +60,6 @@ from ..common.xpu import preparing_outputs_only
 from .compare import Comparator
 from .execute import execute_on_device
 from .golden import GoldenGenerator
-from .hccl_multi_device import compare_multi_device, profile_multi_device, release_retained_multi_device_resources
 from .info_keeper import OpApiInfoKeeper
 from .input_generate import InputGenerator
 from .result import AclnnReturnStructure, ApiComparisonResult, ApiProfilingResult
@@ -577,11 +576,7 @@ def _device_profiling(
             process_ctx.notify_status("OnProfilingPrint")
             _profiling_print(context, dev_id)
             process_ctx.notify_status("OnProfiling")
-            try:
-                context.prof_result = profile_multi_device(context, list(device_ids), dev_id)
-            except Exception:
-                logging.exception("Multi-device profiling failed:")
-                context.prof_result = ApiProfilingResult.fail("MULTI_DEVICE_FAILED")
+            context.prof_result = ApiProfilingResult.fail("MULTI_DEVICE_MOVED_TO_MC2")
         return None
     with DeviceLock(
         process_ctx,
@@ -623,24 +618,8 @@ def _execute_failure_row(context, process_ctx):
 
 
 def _multi_device_row_or_none(context, switches, process_ctx, is_multi_device, device_ids):
-    """多卡收尾行：golden 关闭 → EXECUTED 汇总；线程上下文在 → 多卡 golden 比对。"""
-    if not (is_multi_device and device_ids):
-        return None
-    if switches.golden_mode == "Disable":
-        thread_contexts = getattr(context, "_multi_device_thread_contexts", {})
-        all_passed = all(did in thread_contexts and not thread_contexts[did].prof_result.failed() for did in device_ids)
-        release_retained_multi_device_resources(context, device_ids)
-        compare_result = ApiComparisonResult(None)
-        # golden Disable：未做比对，执行正常呈现 SKIP 而非 PASS（对齐单卡路径）
-        compare_result.set(
-            "EXECUTED" if all_passed else "MULTI_DEVICE_EXECUTION_FAILURE",
-            "SKIP" if all_passed else "FAIL",
-        )
-        return _return_row(context, process_ctx, compare_result)
-    if hasattr(context, "_multi_device_thread_contexts"):
-        compare_result = compare_multi_device(context, device_ids)
-        return _return_row(context, process_ctx, compare_result)
-    return None
+    """Multi-device aclnn runs moved to `ttk mc2`; nothing to add here."""
+    return
 
 
 def _manual_data_dump(

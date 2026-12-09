@@ -129,6 +129,8 @@ python3 -m ttk list -i cases.xlsx --sheet Sheet2     # 预览 Excel（指定工�
 - **Kernel 编译控制**（`-d`/`-c`/`-b`/`--co`/`--compile-opts` 等）：[Kernel 测试指南](./operator_test_guides/kernel_test_guide.md)
 - **E2E 后端与编译**（`--backend cpu`、`-c`/`-d`/`--aclgraph` 等）：[E2E 测试指南](./operator_test_guides/e2e_test_guide.md)
 - **GEIR 编译模式**（`-c`/`-d`/`-b`）：[GEIR 测试指南](./operator_test_guides/geir_test_guide.md)
+- **MC2 通信计算融合**（xlsx 用例表、多卡通信域、`--ti`/`--world-size`/`--devices` 等）：
+  [MC2 测试指南](./operator_test_guides/mc2_test_guide.md)，为独立子命令，不复用上述通用参数
 - ACLNN 复用通用参数，无专属选项
 
 ## 五、高阶场景

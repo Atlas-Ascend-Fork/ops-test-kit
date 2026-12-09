@@ -37,7 +37,7 @@ TTK (ops Test Tool Kit) is a batch operator testing framework in the [CANN](http
 
 - Install CANN: [Ascend Community](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/850alpha001/softwareinst/instg/instg_quick.html)
 - Python 3.8+
-- Per-path toolchain and operator package requirements: see the environment preparation ("一、环境准备") section of each guide — [Kernel](./docs/operator_test_guides/kernel_test_guide.md) · [GEIR](./docs/operator_test_guides/geir_test_guide.md) · [ACLNN](./docs/operator_test_guides/aclnn_test_guide.md) · [E2E](./docs/operator_test_guides/e2e_test_guide.md)
+- Per-path toolchain and operator package requirements: see the environment preparation ("一、环境准备") section of each guide — [Kernel](./docs/operator_test_guides/kernel_test_guide.md) · [GEIR](./docs/operator_test_guides/geir_test_guide.md) · [ACLNN](./docs/operator_test_guides/aclnn_test_guide.md) · [E2E](./docs/operator_test_guides/e2e_test_guide.md) · [MC2](./docs/operator_test_guides/mc2_test_guide.md)
 
 ```shell
 git clone https://gitcode.com/cann/ops-test-kit.git
@@ -93,6 +93,7 @@ python3 -m ttk e2e -i examples/case_store/e2e/onnx_cases.csv
 | [GEIR Operator Test Guide](./docs/operator_test_guides/geir_test_guide.md) (Chinese) | Engine layer, GE graph compile + execute |
 | [ACLNN Operator Test Guide](./docs/operator_test_guides/aclnn_test_guide.md) | Engine layer, aclnn\* C API |
 | [E2E Operator Test Guide](./docs/operator_test_guides/e2e_test_guide.md) | Framework layer, end-to-end (torch / tensorflow / onnx domains) |
+| [MC2 Operator Test Guide](./docs/operator_test_guides/mc2_test_guide.md) (Chinese) | Communication-compute fused ops, multi-rank domain + three-way comparison |
 
 </div>
 
