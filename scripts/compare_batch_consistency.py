@@ -224,7 +224,7 @@ def parse_slice(testcase_name: str, axis: int, value) -> Tuple[int, int, int]:
 
 
 def parse_relations(row: Dict[str, str]) -> Optional[List[Relation]]:
-    """Parse the five FA operators' Q-only batch contract from one result row."""
+    """Parse Q-only batch relations from one result row."""
     metadata = complete_batch_metadata(row)
     if metadata is None:
         return None
@@ -365,6 +365,7 @@ class BatchProfile:
             "maskMode": "mask_mode",
             "cmpRatio": "cmp_ratio",
             "returnValue": "return_value",
+            "candidateBlockSize": "candidate_block_size",
             "softmaxScale": "softmax_scale",
             "oriMaskMode": "ori_mask_mode",
             "cmpMaskMode": "cmp_mask_mode",
@@ -622,7 +623,7 @@ class MlaProfile(BatchProfile):
 
 
 class IndexerProfile(BatchProfile):
-    """LI_V2/QLI_V2 TopK-index output-0 relation handling."""
+    """TopK-index output-0 relation handling for indexers."""
 
     @staticmethod
     def _vector(attributes, name, batch_size, default):
@@ -655,18 +656,23 @@ class IndexerProfile(BatchProfile):
             raise ValueError(f"{name}_values exceeds its physical storage length")
         return lengths
 
+    def _paged_key_geometry(self, testcase_name, key_shape):
+        if len(key_shape) != 4:
+            raise ValueError(f"{testcase_name}: K shape {key_shape} does not match layout=PA_BBND")
+        return int(key_shape[1]), int(key_shape[2])
+
     def geometry(self, row):
         shapes = parse_cell(row, "tensor_view_shapes")
         dtypes = parse_cell(row, "tensor_dtypes")
         attributes = self._attributes(row)
         if len(shapes) != self.input_count:
-            raise ValueError(f"{row['testcase_name']}: expected LI_V2/QLI_V2 direct input slots")
+            raise ValueError(f"{row['testcase_name']}: expected {self.input_count} {self.name} input slots")
         q_shape = tuple(shapes[0])
         k_shape = tuple(shapes[1])
         layout_q = attributes.get("layout_q", "BSND")
         layout_k = attributes.get("layout_k", "BSND")
         for name, shape, layout in (("Q", q_shape, layout_q), ("K", k_shape, layout_k)):
-            if layout in ("BSND", "TND", "PA_BBND") and len(shape) != (3 if layout == "TND" else 4):
+            if layout in ("BSND", "TND") and len(shape) != (3 if layout == "TND" else 4):
                 raise ValueError(f"{row['testcase_name']}: {name} shape {shape} does not match layout={layout}")
         if layout_q == "BSND":
             batch_size, q_extent, q_heads, head_dim = q_shape
@@ -696,8 +702,7 @@ class IndexerProfile(BatchProfile):
                 raise ValueError(f"{row['testcase_name']}: invalid TND K prefix")
             block_size = None
         elif layout_k == "PA_BBND":
-            block_size = int(k_shape[1])
-            key_heads = int(k_shape[2])
+            block_size, key_heads = self._paged_key_geometry(row["testcase_name"], k_shape)
             k_storage_lengths = None
         else:
             raise ValueError(f"{row['testcase_name']}: unsupported layout_k={layout_k}")
@@ -759,6 +764,19 @@ class IndexerProfile(BatchProfile):
                 and not isinstance(value, (list, tuple, dict))
             },
         }
+
+
+class QuantSparseIndexerProfile(IndexerProfile):
+    """QSLI supports both rank-four PA keys and rank-three MXFP4 packed pages."""
+
+    def _paged_key_geometry(self, testcase_name, key_shape):
+        if len(key_shape) != 3:
+            return super()._paged_key_geometry(testcase_name, key_shape)
+        _, groups_per_page, packed_width = key_shape
+        if packed_width != 544:
+            raise ValueError(f"{testcase_name}: QSLI packed PA key requires width 544")
+        # Each record contains the key and scales for eight tokens of one KV head.
+        return int(groups_per_page) * 8, 1
 
 
 class CompressorProfile(BatchProfile):
@@ -1153,6 +1171,7 @@ PROFILES = (
     IndexerProfile(
         "QLI_V2", ("quant_lightning_indexer", "quant_lightning_indexer_v2", "aclnnQuantLightningIndexerV2"), 13
     ),
+    QuantSparseIndexerProfile("QSLI", ("quant_sparse_lightning_indexer", "aclnnQuantSparseLightningIndexer"), 15),
     CompressorProfile(),
 )
 
