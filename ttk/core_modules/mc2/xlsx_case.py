@@ -8,7 +8,7 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-"""Read mc2 cases from the xlsx case table.
+"""Read mc2 cases from the case table (csv or xlsx).
 
 The table's first row holds column titles and each following row is one case.  Cells
 contain Python literals (``[64, 1024]``, ``(-10.0, 10.0)``), which the reference reads
@@ -90,32 +90,40 @@ def _bin_name(case: Dict[str, Any]) -> str:
 
 
 def load_cases(
-    xlsx: str,
+    table_file: str,
     sheet: str,
     indexes: Sequence[int],
     op_name: Optional[str] = None,
     flags: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
-    """Load the cases at ``indexes`` from ``sheet``.
+    """Load the cases at ``indexes`` from ``table_file``.
 
     ``indexes`` are 0-based case positions -- the ``--ti`` convention shared with the other
     TTK pathways -- and may be given in any order, repeated, or non-contiguous.
     ``flags`` supplies the CLI-derived fields (soc, server_*, ...).
+
+    The table is read through the shared reader, so csv and xlsx work the same way they
+    do for the other pathways; ``sheet`` only applies to the workbooks.
+
+    A zip is rejected rather than half-read. The shared reader yields one table per csv
+    member, but ``--ti`` counts rows within a single table, so taking the first member
+    would silently drop the rest and shift every index after it.
     """
-    from openpyxl import load_workbook
+    from ttk.core_modules.common.testcase.reader import iter_tables
 
-    workbook = load_workbook(xlsx, read_only=True, data_only=True)
-    try:
-        if sheet not in workbook.sheetnames:
-            raise KeyError(f"sheet {sheet!r} not in {xlsx}; available: {', '.join(workbook.sheetnames)}")
-        rows = list(workbook[sheet].iter_rows(values_only=True))
-    finally:
-        workbook.close()
-    if not rows:
+    tables = list(iter_tables(table_file, sheet))
+    if not tables:
         return []
-    titles = [str(t).strip() if t is not None else "" for t in rows[0]]
-
-    body = rows[1:]
+    if len(tables) > 1:
+        raise ValueError(
+            f"{table_file} holds {len(tables)} tables ({', '.join(t.name for t in tables)}); "
+            "ttk mc2 takes one table per file -- extract the member you need or convert it to csv"
+        )
+    table_in = tables[0]
+    titles = [str(t).strip() if t is not None else "" for t in table_in.header]
+    body = table_in.rows
+    if not body:
+        return []
     table = _Table(titles, sheet, op_name, dict(flags or {}))
     positions = []
     for idx in indexes:

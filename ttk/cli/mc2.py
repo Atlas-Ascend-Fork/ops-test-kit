@@ -17,6 +17,8 @@ command prefix replaced; ``--devices`` and ``--dry-run`` are the only additions.
 import logging
 
 from ttk.cli.bridge import _parse_indexes
+from ttk.cli.common import add_input_arg, add_sheet_arg
+from ttk.cli.device import add_platform_arg
 from ttk.core_modules.mc2.instance import Mc2Instance, Mc2RunConfig
 
 __all__ = ["register_mc2_command"]
@@ -25,8 +27,8 @@ __all__ = ["register_mc2_command"]
 def register_mc2_command(subparsers):
     parser = subparsers.add_parser(
         "mc2",
-        usage="ttk mc2 --xlsx FILE --sheet SHEET --ti LIST --scene SCENE",
-        help="MC2 operator test: xlsx case table, scene dispatch, multi-rank HCCL",
+        usage="ttk mc2 -i FILE [--sheet SHEET] --ti LIST --scene SCENE",
+        help="MC2 operator test: case table, scene dispatch, multi-rank HCCL",
     )
     _add_case_args(parser)
     _add_scene_args(parser)
@@ -39,8 +41,8 @@ def register_mc2_command(subparsers):
 
 def _add_case_args(parser):
     group = parser.add_argument_group("case table")
-    group.add_argument("--xlsx", required=True, metavar="FILE", help="case table (.xlsx), kept outside the repo")
-    group.add_argument("--sheet", required=True, help="sheet name, e.g. level0 / daily / graph")
+    add_input_arg(group, help_text="Case table (csv or xlsx), kept outside the repo")
+    add_sheet_arg(group)
     group.add_argument(
         "--ti",
         "--testcase-index",
@@ -67,11 +69,7 @@ def _add_scene_args(parser):
         metavar="N",
         help="ranks in the communication domain; required by one_hccl* scenes",
     )
-    group.add_argument(
-        "--soc",
-        default=None,
-        help="SoC label passed to the operator code (default: detected from the host)",
-    )
+    add_platform_arg(group)
 
 
 def _add_comm_args(parser):
@@ -120,12 +118,12 @@ def _add_extra_args(parser):
 
 def _handle_mc2(args):
     config = Mc2RunConfig(
-        xlsx=args.xlsx,
+        table=args.input,
         sheet=args.sheet,
         indexes=_parse_indexes(args.testcase_index),
         scene=args.scene,
         world_size=args.world_size,
-        soc=args.soc or _detect_soc(),
+        platform=args.platform or _detect_soc(),
         ep=args.ep,
         tp=args.tp,
         master_ip=args.master_ip,
@@ -147,21 +145,19 @@ def _handle_mc2(args):
 
 
 def _detect_soc() -> str:
-    """Host SoC label, mapped the way the reference labels it."""
+    """Host platform name, spelled as CANN does (e.g. ``Ascend910B2``).
+
+    Returned as-is rather than pre-mapped: ``--plat`` means the same thing here as
+    on the other pathways, and the reference's short label is derived from it once,
+    in ``Mc2RunConfig``.
+    """
     try:
         import ctypes
 
         runtime = ctypes.CDLL("libruntime.so")
         buffer = ctypes.create_string_buffer(b"\xff" * 256, 256)
         runtime.rtGetSocVersion(buffer, ctypes.c_uint32(256))
-        version = buffer.value.decode("utf-8")
+        return buffer.value.decode("utf-8")
     except Exception:  # noqa: BLE001 - detection is best effort; 910B is the safe default
-        logging.debug("soc detection failed, assuming 910B", exc_info=True)
-        return "910B"
-    if "910_93" in version:
-        return "910C"
-    if "Ascend950" in version:
-        return "910D"
-    if "910B" in version:
-        return "910B"
-    return "310P"
+        logging.debug("soc detection failed, assuming Ascend910B", exc_info=True)
+        return "Ascend910B"

@@ -27,6 +27,20 @@ def positive_int(value):
     return ivalue
 
 
+def add_input_arg(group, *, help_text="Test case file (csv/xlsx/xlsm/zip; zip contains csv files)"):
+    """-i/--input: the case table, one declaration shared by every pathway.
+
+    ``help_text`` exists only for the rare pathway that accepts a narrower set of
+    formats, so its help cannot advertise something it will reject.
+    """
+    group.add_argument("-i", "--input", metavar="FILE", required=True, help=help_text)
+
+
+def add_sheet_arg(group):
+    """--sheet: workbook page name; ignored for csv, as everywhere else."""
+    group.add_argument("--sheet", default=None, help="Excel worksheet name (default: first worksheet); ignored for csv")
+
+
 def _add_io_args(parser):
     group = parser.add_argument_group("input & output")
     output_group = group.add_mutually_exclusive_group()
@@ -43,16 +57,10 @@ def _add_io_args(parser):
         default=None,
         help="Path to ttk config YAML (overrides ~/.config/ttk/ and ./ttk.conf.yaml)",
     )
-    group.add_argument(
-        "-i",
-        "--input",
-        metavar="FILE",
-        required=True,
-        help="Test case file (csv/xlsx/xlsm/zip; zip contains csv files)",
-    )
+    add_input_arg(group)
     output_group.add_argument("-o", "--output", metavar="FILE", help="Output CSV file (overwrite existing)")
     group.add_argument("--po", "--progress-output", dest="progress_output", metavar="FILE", help="Progress output file")
-    group.add_argument("--sheet", default=None, help="Excel worksheet name (default: first worksheet); ignored for csv")
+    add_sheet_arg(group)
 
 
 def _add_case_filter_args(parser):

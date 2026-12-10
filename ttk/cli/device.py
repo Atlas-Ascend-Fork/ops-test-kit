@@ -11,6 +11,17 @@
 from ttk.cli.bridge import parse_cli_bool
 
 
+def add_platform_arg(group):
+    """--plat/--platform: the CANN SoC version, e.g. Ascend910B2.
+
+    One declaration shared by every pathway, so the SoC is always spelled the same
+    way. ``mc2`` registers only this one out of the device group.
+    """
+    group.add_argument(
+        "--plat", "--platform", dest="platform", metavar="SOC", help="SoC version, e.g. --plat=Ascend910B2"
+    )
+
+
 def add_device_args(parser):
     group = parser.add_argument_group("device")
     group.add_argument(
@@ -45,9 +56,7 @@ def add_device_args(parser):
             "(--device-whitelist is the legacy spelling of the same argument)"
         ),
     )
-    group.add_argument(
-        "--plat", "--platform", dest="platform", metavar="SOC", help="SoC version, e.g. --plat=Ascend910B2"
-    )
+    add_platform_arg(group)
     group.add_argument(
         "--pc", "--process-count", dest="process_count", type=int, metavar="N", help="Process count per device"
     )

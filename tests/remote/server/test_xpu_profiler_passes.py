@@ -65,9 +65,15 @@ def test_tf_xpu_profiler_pass_smoke_cpu():
     import subprocess
     import sys
 
-    probe = subprocess.run([sys.executable, "-c", "import tensorflow"], capture_output=True, timeout=300, check=False)
+    # 探针跟着用例真正用到的 API 走：镜像里 import 正常、建张量才 SIGSEGV
+    probe = subprocess.run(
+        [sys.executable, "-c", "import tensorflow as tf; tf.constant(1.0)"],
+        capture_output=True,
+        timeout=300,
+        check=False,
+    )
     if probe.returncode != 0:
-        pytest.skip("tensorflow not importable")
+        pytest.skip("tensorflow runtime unusable")
 
     script = """
 import tensorflow as tf

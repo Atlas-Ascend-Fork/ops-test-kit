@@ -112,10 +112,24 @@ def test_adapter_registry_rejects_unknown_framework():
 
 
 def _tf_available():
+    """TF 是否可用：走一遍用例的真实放置路径，能跑通才算可用。
+
+    只探 import 不够：镜像里的 TF 按 NumPy 2.0 ABI 编译、运行时是 NumPy 1.x，
+    import 正常，但 CpuTfBackend 的 device_scope 内建 tf.Variable 时 SIGSEGV，
+    子进程崩掉、断言失败。镜像修好后探针自然通过，用例自动恢复。
+    """
     import subprocess
     import sys
 
-    probe = subprocess.run([sys.executable, "-c", "import tensorflow"], capture_output=True, timeout=300, check=False)
+    script = (
+        "import numpy as np, tensorflow as tf\n"
+        "from ttk.core_modules.common.backend.cpu_tf_backend import CpuTfBackend\n"
+        "b = CpuTfBackend()\n"
+        "with b.device_scope(0):\n"
+        "    _ = b.from_numpy(np.ones(2))\n"
+        "    _ = tf.Variable(tf.zeros(2))\n"
+    )
+    probe = subprocess.run([sys.executable, "-c", script], capture_output=True, timeout=300, check=False)
     return probe.returncode == 0
 
 

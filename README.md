@@ -68,12 +68,12 @@ python3 -m ttk e2e -i examples/case_store/e2e/torch_cases.csv
 # E2E-onnx：ONNX 单算子（atc 编译 .om + aclmdl 执行，无需 torch/tensorflow）
 python3 -m ttk e2e -i examples/case_store/e2e/onnx_cases.csv
 
-# MC2：通信计算融合算子，用例表为仓外 xlsx，需先跑 CPU 真值再跑比对
-python3 -m ttk mc2 --xlsx <用例表.xlsx> --sheet test --ti 0-9 --scene one_hccl_cpu   --world-size 2
-python3 -m ttk mc2 --xlsx <用例表.xlsx> --sheet test --ti 0-9 --scene one_hccl_graph --world-size 2
+# MC2：通信计算融合算子，用例表与其它通路同格式，需先跑 CPU 真值再跑比对
+python3 -m ttk mc2 -i <用例表.xlsx> --sheet test --ti 0-9 --scene one_hccl_cpu   --world-size 2
+python3 -m ttk mc2 -i <用例表.xlsx> --sheet test --ti 0-9 --scene one_hccl_graph --world-size 2
 ```
 
-> MC2 通路使用 xlsx 用例表与多卡通信域，形态与上述 CSV 通路不同，完整说明见
+> MC2 通路使用多卡通信域，形态与上述单卡通路的用例不同，完整说明见
 > [MC2 测试指南](./docs/operator_test_guides/mc2_test_guide.md)。
 
 ## 📖 文档

@@ -12,25 +12,25 @@
 
 import logging
 import os
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from .devices import resolve_device_ids
 from .scenes import get_scene, is_implemented
 from .xlsx_case import load_cases
 
-__all__ = ["Mc2Instance", "Mc2RunConfig"]
+__all__ = ["Mc2Instance", "Mc2RunConfig", "short_soc"]
 
 
 class Mc2RunConfig:
     """Everything one ``ttk mc2`` invocation needs, mirroring the reference CLI."""
 
     __slots__ = (
-        "xlsx",
+        "table",
         "sheet",
         "indexes",
         "scene",
         "world_size",
-        "soc",
+        "platform",
         "ep",
         "tp",
         "master_ip",
@@ -51,6 +51,15 @@ class Mc2RunConfig:
         for name in self.__slots__:
             setattr(self, name, kwargs.get(name))
 
+    @property
+    def soc(self) -> str:
+        """The reference implementation's short label, derived from ``platform``.
+
+        Read-only on purpose: the operator code switches on this value, so it must
+        stay in lockstep with ``platform`` rather than being settable separately.
+        """
+        return short_soc(self.platform)
+
     def flag_fields(self) -> Dict[str, Any]:
         """The CLI-derived fields the reference copies onto every case."""
         return {
@@ -68,6 +77,37 @@ class Mc2RunConfig:
             "comm_engine": _comm_engine(self.scene, self.soc),
             "comm_type": 0,
         }
+
+
+#: CANN platform family -> the reference implementation's short label. The
+#: operator code compares against these, so ``--plat Ascend910B2`` has to reach it
+#: as ``910B``. Ascend950 is the David generation, which the reference calls 910D.
+#: Longest prefix first: ``Ascend910_93`` must win over ``Ascend910``.
+_SHORT_SOC_FAMILIES = (
+    ("Ascend950", "910D"),
+    ("Ascend910_93", "910C"),
+    ("Ascend910", "910B"),
+    ("Ascend310", "310P"),
+)
+
+
+def short_soc(platform: Optional[str]) -> str:
+    """CANN platform name -> the short label the operator code switches on.
+
+    Accepts either spelling: the full platform (``Ascend910B2``) or the bare label
+    the mc2 tables already carry (``910B``).
+
+    Unknown values pass through unchanged, which keeps an unlisted platform usable
+    but means the operator code sees the full name where it expects a short label --
+    its ``== '910D'`` style comparisons then silently take the wrong branch. Add the
+    family to ``_SHORT_SOC_FAMILIES`` before relying on a new platform here.
+    """
+    if not platform:
+        return "910B"
+    for prefix, label in _SHORT_SOC_FAMILIES:
+        if platform.startswith(prefix):
+            return label
+    return platform
 
 
 def _comm_engine(scene: str, soc: str, comm_mode: str = "") -> int:
@@ -101,18 +141,23 @@ class Mc2Instance:
         scene = get_scene(self.config.scene)
         if scene.multi_rank and int(self.config.world_size or 0) < 2:
             raise ValueError(f"scene {scene.name!r} needs --world-size >= 2")
-        if not os.path.isfile(self.config.xlsx):
-            raise FileNotFoundError(f"case table not found: {self.config.xlsx}")
+        if not os.path.isfile(self.config.table):
+            raise FileNotFoundError(f"case table not found: {self.config.table}")
 
-        op_name = os.path.basename(self.config.xlsx).split(".")[0]
+        from ttk.core_modules.common.testcase.reader import resolved_sheet
+
+        # --sheet is optional, as on the other pathways; an omitted name means the
+        # workbook's first page, and csv has no page at all.
+        self.config.sheet = resolved_sheet(self.config.table, self.config.sheet)
+        op_name = os.path.basename(self.config.table).split(".")[0]
         self.cases = load_cases(
-            self.config.xlsx,
+            self.config.table,
             self.config.sheet,
             self.config.indexes,
             op_name=op_name,
             flags=self.config.flag_fields(),
         )
-        logging.info("[mc2] %d case(s) from %s/%s", len(self.cases), self.config.xlsx, self.config.sheet)
+        logging.info("[mc2] %d case(s) from %s/%s", len(self.cases), self.config.table, self.config.sheet)
 
         world_size = int(self.config.world_size or 1)
         physical = self._physical_devices()
@@ -169,7 +214,7 @@ class Mc2Instance:
         scene = get_scene(self.config.scene)
         print(f"scene      : {scene.name}  ({scene.summary})")
         print(f"stage      : {scene.stage}  implemented={is_implemented(scene.name)}")
-        print(f"xlsx       : {self.config.xlsx}")
+        print(f"table      : {self.config.table}")
         print(f"sheet      : {self.config.sheet}")
         print(f"--ti       : {list(self.config.indexes)}")
         print(f"world_size : {self.config.world_size}")

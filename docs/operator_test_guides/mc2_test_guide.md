@@ -81,7 +81,7 @@ export TTK_MC2_OP_REPO=<算子仓根目录>          # 两个仓不同父目录�
 `--dry-run` 只解析用例表并打印分派结果，不执行：
 
 ```shell
-python -m ttk mc2 --xlsx <用例表> --sheet test --ti 0 \
+python -m ttk mc2 -i <用例表> --sheet test --ti 0 \
     --scene one_hccl_cpu --world-size 2 --dry-run
 ```
 
@@ -115,11 +115,11 @@ cases      : 1
 
 ```shell
 # 第一趟：CPU 真值
-python -m ttk mc2 --xlsx <用例表> --sheet test --ti 0-99 \
+python -m ttk mc2 -i <用例表> --sheet test --ti 0-99 \
     --scene one_hccl_cpu --world-size 2
 
 # 第二趟：图通路比对
-python -m ttk mc2 --xlsx <用例表> --sheet test --ti 0-99 \
+python -m ttk mc2 -i <用例表> --sheet test --ti 0-99 \
     --scene one_hccl_graph --world-size 2
 ```
 
@@ -178,12 +178,12 @@ for n, r in enumerate(rows[1:]):
 
 | 参数 | 说明 |
 |------|------|
-| `--xlsx` | 用例表路径，必填；用例表不入仓 |
-| `--sheet` | 用例表的页名 |
+| `-i` / `--input` | 用例表路径，必填；用例表不入仓 |
+| `--sheet` | 用例表的页名，可省略（缺省首个工作表；csv 无页名） |
 | `--ti` | 0-based 用例序号，必填 |
 | `--scene` | 场景名，见[场景说明](#四场景说明) |
 | `--world-size` | 通信域 rank 数，`one_hccl*` 场景必填 |
-| `--soc` | SoC 标签，缺省由主机自动探测 |
+| `--plat` / `--platform` | SoC 版本，与其它通路同一写法，如 `--plat=Ascend950PR_9589`；缺省由主机自动探测 |
 | `--devices` | 物理卡编号表达式 |
 | `--ep` / `--tp` | EP / TP 域大小，双通信域用例使用 |
 | `--comm-mode` | 通信引擎选择：`ccu` / `ai_cpu` / `None` |
@@ -195,7 +195,7 @@ for n, r in enumerate(rows[1:]):
 
 ## 三、用例表字段
 
-用例表为 xlsx，`--sheet` 指定页名，首行为列名。核心字段：
+用例表为 csv 或 xlsx，首行为列名；xlsx 可用 `--sheet` 指定页名，缺省首个工作表。核心字段：
 
 | 字段 | 是否必填 | 说明 |
 |------|---------|------|
@@ -257,13 +257,16 @@ for n, r in enumerate(rows[1:]):
 
 ### SoC 与通信引擎
 
-框架按 SoC 选择默认通信引擎，一般无需干预：
+`--plat` 与其它通路同名同义，取 CANN 的 SoC 版本名（如 `Ascend950PR_9589`）。
+框架据此推出算子代码使用的短标签，再按短标签选择默认通信引擎，一般无需干预：
 
-| SoC | 探测串 | 框架标签 | 默认 `comm_engine` |
-|-----|--------|---------|-------------------|
-| A2 | `910B` | `910B` | 0 |
-| A3 | `910_93` | `910C` | 0 |
-| A5 | `Ascend950` | `910D` | 2 |
+| 平台 | `--plat` 取值示例 | 框架标签 | 默认 `comm_engine` |
+|------|------------------|---------|-------------------|
+| A2 | `Ascend910B2` | `910B` | 0 |
+| A3 | `Ascend910_9362` | `910C` | 0 |
+| A5 | `Ascend950PR_9589` | `910D` | 2 |
+
+短标签（`910B` / `910C` / `910D` / `310P`）也可以直接传给 `--plat`，便于沿用旧脚本。
 
 > [!WARNING]
 > 910D 上若 `comm_engine` 为 0，融合算子会静默挂死而非报错。
@@ -362,9 +365,9 @@ PY
 先确认环境与用例表可用，只跑某算子的前两条：
 
 ```shell
-python -m ttk mc2 --xlsx <用例表> --sheet test --ti 0-1 \
+python -m ttk mc2 -i <用例表> --sheet test --ti 0-1 \
     --scene one_hccl_cpu --world-size 2
-python -m ttk mc2 --xlsx <用例表> --sheet test --ti 0-1 \
+python -m ttk mc2 -i <用例表> --sheet test --ti 0-1 \
     --scene one_hccl_graph --world-size 2
 ```
 
@@ -375,10 +378,10 @@ python -m ttk mc2 --xlsx <用例表> --sheet test --ti 0-1 \
 ```shell
 for s in $(seq 0 10 848); do
   e=$((s+9)); [ $e -gt 848 ] && e=848
-  python -u -m ttk mc2 --xlsx <用例表> --sheet test --ti "$s-$e" \
+  python -u -m ttk mc2 -i <用例表> --sheet test --ti "$s-$e" \
       --scene one_hccl_cpu --world-size 2
   sleep 20                                   # 等 HCCL 端口释放
-  python -u -m ttk mc2 --xlsx <用例表> --sheet test --ti "$s-$e" \
+  python -u -m ttk mc2 -i <用例表> --sheet test --ti "$s-$e" \
       --scene one_hccl_graph --world-size 2
   rm -rf bin_path/*
 done
@@ -393,7 +396,7 @@ done
 避免与其他人抢占同一张卡：
 
 ```shell
-python -m ttk mc2 --xlsx <用例表> --sheet test --ti 0-9 \
+python -m ttk mc2 -i <用例表> --sheet test --ti 0-9 \
     --scene one_hccl_graph --world-size 2 --devices 2,3
 ```
 
@@ -403,7 +406,7 @@ python -m ttk mc2 --xlsx <用例表> --sheet test --ti 0-9 \
 
 ```shell
 export ASCEND_LAUNCH_BLOCKING=0
-python -m ttk mc2 --xlsx <用例表> --sheet test --ti 0-9 \
+python -m ttk mc2 -i <用例表> --sheet test --ti 0-9 \
     --scene one_hccl --world-size 2
 ```
 
@@ -415,7 +418,7 @@ python -m ttk mc2 --xlsx <用例表> --sheet test --ti 0-9 \
 跨节点时指定主节点与节点划分：
 
 ```shell
-python -m ttk mc2 --xlsx <用例表> --sheet test --ti 0-9 \
+python -m ttk mc2 -i <用例表> --sheet test --ti 0-9 \
     --scene one_hccl_graph --world-size 16 \
     --master-ip <主节点IP> --master-port 50001 \
     --server-num 2 --server-index 0 --dev-num 8
@@ -433,8 +436,8 @@ python -m ttk mc2 --xlsx <用例表> --sheet test --ti 0-9 \
 | `No module named 'torch_npu'` | Python 环境不对，确认已激活装有依赖的环境 |
 | `operator repo not found` | 未设 `TTK_MC2_OP_REPO`，且两仓不在同一父目录 |
 | `no operator class named 'xxx'` | `op_name` 拼写与算子类名不符，或算子仓缺少该算子目录 |
-| `case table not found` | `--xlsx` 路径错误 |
-| `sheet 'xxx' not in ...` | `--sheet` 页名错误，报错信息会列出可用页名 |
+| `case table not found` | `-i` 指定的路径错误 |
+| `Sheet 'xxx' not found in ...` | `--sheet` 页名错误，报错信息会列出可用页名 |
 
 ### 运行类
 

@@ -9,17 +9,13 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 
 from .bridge import _split_csv
+from .common import add_input_arg, add_sheet_arg
 
 
 def register_list_command(subparsers):
     parser = subparsers.add_parser("list", help="List test cases from a CSV, Excel or ZIP file")
-    parser.add_argument(
-        "-i",
-        "--input",
-        required=True,
-        help="Test case file (csv/xlsx/xlsm/zip; zip contains csv files)",
-    )
-    parser.add_argument("--sheet", default=None, help="Excel worksheet name (default: first worksheet)")
+    add_input_arg(parser)
+    add_sheet_arg(parser)
     parser.add_argument("--op", "--operator", dest="operator", help="Filter by operator name")
     parser.set_defaults(handler=_handle_list)
     return parser

@@ -130,8 +130,12 @@ def test_mutable_model_reads_short_circuit_non_tf_names():
 
 def _tf_available():
     try:
+        # 探针跟着用例真正用到的 API 走：镜像里 import 正常、建 tf.Variable 才 SIGSEGV
         probe = subprocess.run(
-            [sys.executable, "-c", "import tensorflow"], capture_output=True, timeout=90, check=False
+            [sys.executable, "-c", "import tensorflow as tf; tf.Variable([1.0, 2.0])"],
+            capture_output=True,
+            timeout=90,
+            check=False,
         )
     except Exception:
         return False
