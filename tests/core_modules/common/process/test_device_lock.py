@@ -21,6 +21,7 @@ Device lock integration tests against production DeviceLockManager + DeviceLock
 
 import multiprocessing as mp
 import time
+from collections import deque
 
 mp.set_start_method("forkserver", force=True)
 
@@ -79,7 +80,7 @@ def run_test(test_name, num_children, num_devices, kill_plan, use_device=True, t
             grant_events[d] = manager.Event()
             granted_indices[d] = manager.Value("i", -1)
             DeviceLockManager.lock_holders[d] = None
-            DeviceLockManager.pending[d] = []
+            DeviceLockManager.pending[d] = deque()
 
     # Start children — assign device round-robin
     pipes = []

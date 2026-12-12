@@ -58,9 +58,10 @@ import sys
 import threading
 import time
 import traceback
+from collections import deque
 from enum import Enum, auto
 from queue import SimpleQueue
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
 import numpy
 
@@ -170,7 +171,15 @@ class DeviceLockManager:
     """Parent-side device lock state manager."""
 
     lock_holders: Dict[int, "SimpleCommandProcess"] = {}
-    pending: Dict[int, List["SimpleCommandProcess"]] = {}
+    pending: Dict[int, Deque[Tuple["SimpleCommandProcess", int]]] = {}
+
+    @classmethod
+    def _enqueue_waiter(cls, device_id, proc, lock_id):
+        """Lazily create the per-device waiter deque and append a waiter."""
+        waiters = cls.pending.get(device_id)
+        if waiters is None:
+            waiters = cls.pending[device_id] = deque()
+        waiters.append((proc, lock_id))
 
     @classmethod
     def try_grant(cls, proc, device_id, lock_id, grant_event, granted_idx):
@@ -179,14 +188,14 @@ class DeviceLockManager:
             granted_idx.value = lock_id
             grant_event.set()
         else:
-            cls.pending.setdefault(device_id, []).append((proc, lock_id))
+            cls._enqueue_waiter(device_id, proc, lock_id)
 
     @classmethod
     def try_grant_multi(cls, proc, device_ids, lock_id, grant_events, granted_indices):
         for dev_id in device_ids:
             if cls.lock_holders.get(dev_id) is not None:
                 for d in device_ids:
-                    cls.pending.setdefault(d, []).append((proc, lock_id))
+                    cls._enqueue_waiter(d, proc, lock_id)
                 return False
         for dev_id in device_ids:
             cls.lock_holders[dev_id] = proc
@@ -214,13 +223,13 @@ class DeviceLockManager:
                 cls.lock_holders[dev_id] = None
                 cls._grant_next(dev_id, grant_events[dev_id], granted_indices[dev_id])
         for dev_id in list(cls.pending.keys()):
-            cls.pending[dev_id] = [(p, lid) for p, lid in cls.pending[dev_id] if p is not proc]
+            cls.pending[dev_id] = deque((p, lid) for p, lid in cls.pending[dev_id] if p is not proc)
 
     @classmethod
     def _grant_next(cls, device_id, grant_event, granted_idx):
-        waiters = cls.pending.get(device_id, [])
+        waiters = cls.pending.get(device_id)
         if waiters:
-            nxt_proc, nxt_lock_id = waiters.pop(0)
+            nxt_proc, nxt_lock_id = waiters.popleft()
             cls.lock_holders[device_id] = nxt_proc
             granted_idx.value = nxt_lock_id
             grant_event.set()
@@ -228,7 +237,7 @@ class DeviceLockManager:
     @classmethod
     def initialize(cls, available_devices):
         cls.lock_holders = dict.fromkeys(available_devices)
-        cls.pending = {dev_id: [] for dev_id in available_devices}
+        cls.pending = {dev_id: deque() for dev_id in available_devices}
 
 
 class DeviceLock:
