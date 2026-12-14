@@ -69,8 +69,31 @@ class _FakeProfiler:
 
 
 class _FakePlan:
+    """空参数计划：无 overload_params，走无签名自动 trace 路径。"""
+
+    overload_params = ()
+
     def build_args(self, tensors):
         return list(tensors), {}, None
+
+
+class _FakeTensorListPlan:
+    """AddN 参数计划：inputs 为 TensorList（kw-only）；tensor_param_bindings
+    返回值与真 ParamPlan 同构（参数名 → [(槽位, 容器, 键, is_vararg)]）。"""
+
+    def __init__(self):
+        from ttk.core_modules.framework_api.api_model import ParamInfo
+
+        self.overload_params = [
+            ParamInfo(name="inputs", type="list of Tensors", is_keyword_only=True),
+            ParamInfo(name="name", type="str", is_keyword_only=True),
+        ]
+
+    def build_args(self, tensors):
+        return [], {"inputs": tensors[0]}, None
+
+    def tensor_param_bindings(self, nested_tensors):
+        return {"inputs": [(0, "kwargs", "inputs", False)]}
 
 
 def _switches(tmp_path, run_time=3):
@@ -229,6 +252,84 @@ def test_unmappable_dtype_fails_leg(tmp_path, monkeypatch):
     assert "TF graph static execution failed" in _err
     assert "not_a_dtype" in _err
     assert profiler.windows == 0
+
+
+# ── TensorList 参数图模式绑定 ─────────────────────────────────────
+
+
+def _run_tf_graph(tmp_path, monkeypatch, tc, plan, api_func, raw_inputs, dynamic=False):
+    import ttk.core_modules.common.profiler as prof_mod
+
+    profiler = _FakeProfiler()
+    monkeypatch.setattr(prof_mod, "get_profiler", lambda *a, **k: profiler)
+    return execute_tf_graph(
+        tc,
+        _FakeBackend(),
+        0,
+        _switches(tmp_path),
+        plan,
+        api_func,
+        False,
+        False,
+        raw_inputs,
+        dynamic=dynamic,
+        deterministic_level=0,
+    )
+
+
+def _addn_tc(**extra):
+    return SimpleNamespace(
+        api_name="tf.raw_ops.AddN",
+        testcase_name="case_addn_list",
+        tensors=None,
+        tensor_list_dist=(2,),
+        flat_tensor_view_shapes=((2, 3), (2, 3)),
+        flat_tensor_dtypes=("float32", "float32"),
+        const_input_indexes=set(),
+        dyn_input_slot_indexes=(),
+        inplace_input_indexes=(),
+        **extra,
+    )
+
+
+@pytest.mark.parametrize("dynamic", [False, True], ids=["static", "dynamic"])
+def test_tensorlist_param_binds_group(tmp_path, monkeypatch, dynamic):
+    """TensorList 参数（inputs 为 N*T 列表输入）经嵌套 input_signature 组回
+    list 绑定，不得按签名下标 1:1 对位（inputs 只收到第一个张量）。"""
+
+    def fake_addn(inputs, name=None):
+        assert isinstance(inputs, list), "inputs 必须以 list 形态到达算子"
+        assert len(inputs) == 2
+        return tf.add_n(inputs)
+
+    a = np.arange(6, dtype=np.float32).reshape(2, 3)
+    b = np.full((2, 3), 10.0, dtype=np.float32)
+    result_nps, perf, det_status, err = _run_tf_graph(
+        tmp_path, monkeypatch, _addn_tc(), _FakeTensorListPlan(), fake_addn, [a, b], dynamic=dynamic
+    )
+
+    assert err is None, err
+    np.testing.assert_array_equal(result_nps[0], a + b)
+    assert perf == "perf:3"
+    assert det_status is None
+
+
+def test_tensorlist_group_with_baked_member(tmp_path, monkeypatch):
+    """TensorList 组内 const 成员不进签名（GE Const 语义）：按成员序与 traced
+    成员重组回完整 list（flat 0 走闭包烘焙，flat 1 走签名 trace）。"""
+
+    def fake_addn(inputs, name=None):
+        assert isinstance(inputs, list)
+        assert len(inputs) == 2
+        return tf.add_n(inputs)
+
+    tc = _addn_tc(const_input_indexes={0})
+    a = np.full((2, 3), 1.0, dtype=np.float32)
+    b = np.full((2, 3), 10.0, dtype=np.float32)
+    result_nps, _perf, _det, err = _run_tf_graph(tmp_path, monkeypatch, tc, _FakeTensorListPlan(), fake_addn, [a, b])
+
+    assert err is None, err
+    np.testing.assert_array_equal(result_nps[0], a + b)
 
 
 class TestBuildInputSignature:

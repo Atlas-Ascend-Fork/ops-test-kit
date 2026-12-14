@@ -14,6 +14,7 @@
 import logging
 
 from ttk.core_modules.common.testcase.batch import resolve_deterministic_level
+from ttk.utilities.container import nest_by_distribution
 
 from ...common.invoke import Invoke
 from ..utils import compute_output_md5, finalize_det_status, prepare_device_args, resolve_npu_preprocess_hook
@@ -116,14 +117,13 @@ def execute_tf_graph(
                     "NPU_PREPROCESS_FAILURE: TF graph mode does not support npu_preprocess tensor materialization"
                 )
 
-        input_signature, sig_idx = _build_input_signature(testcase, dynamic)
         wrapper = TfGraphWrapper(
             resolved,
-            input_signature=input_signature,
-            api_name=testcase.api_name,
+            testcase,
+            plan,
+            dynamic,
             call_args=args,
             call_kwargs=kwargs,
-            sig_idx=sig_idx,
             graph_tag=testcase.testcase_name,
         )
 
@@ -227,18 +227,127 @@ def execute_tf_graph(
 # ── 图网络构造与执行 ────────────────────────────────────────────
 
 
+def _param_layout(plan):
+    """参数布局表 [(name, pos_index, is_kw_only), ...]（重载参数序）。
+
+    pos_index 为参数在位置实参 args 中的下标（kw-only 为 None）；
+    plan._build_args 对每个非 kw-only 参数恒占一个 args 位（缺值 None 占位）。
+    """
+    layout = []
+    pos = 0
+    for p in plan.overload_params:
+        if p.is_keyword_only:
+            layout.append((p.name, None, True))
+        else:
+            layout.append((p.name, pos, False))
+            pos += 1
+    return layout
+
+
+def _make_getter(name, pos):
+    """参数取值器：(args, kwargs) → eager 值；位置位优先、回落 kwargs
+    （out 参数的值落在 kwargs["out"]）。"""
+    if pos is None:
+
+        def getter(args, kwargs):
+            return kwargs.get(name)
+
+    else:
+
+        def getter(args, kwargs):
+            if pos < len(args) and args[pos] is not None:
+                return args[pos]
+            return kwargs.get(name)
+
+    return getter
+
+
+def _param_getters(layout):
+    """参数名 → 取值器。"""
+    return {name: _make_getter(name, pos) for name, pos, _is_kw_only in layout}
+
+
+class _SigSlot:
+    """参数的签名槽绑定。
+
+    flat_indexes: 参数消费的 flat 张量下标（TensorList 参数为多个）
+    sig_indexes: flat_indexes 中进 input_signature 的子集（const/mutable/None 位剔除）
+    baked: TensorList 组内不进签名的成员 flat 下标 → eager 初值（混合组重组）
+    """
+
+    __slots__ = ("name", "is_tensor_list", "flat_indexes", "sig_indexes", "sig_index_set", "getter", "baked")
+
+    def __init__(self, name, is_tensor_list, flat_indexes, sig_indexes, getter):
+        self.name = name
+        self.is_tensor_list = is_tensor_list
+        self.flat_indexes = flat_indexes
+        self.sig_indexes = sig_indexes
+        self.sig_index_set = frozenset(sig_indexes)
+        self.getter = getter
+        self.baked = {}
+
+
+def _param_slots(testcase, plan, specs, getters):
+    """参数 → 消费的 flat 张量下标（按 eager 装配顺序）。
+
+    flat 下标按 tensor_list_dist 折成槽位（与 prepare_device_args 交给
+    plan.build_args 的结构同构），参数 → 槽位绑定经 plan.tensor_param_bindings
+    的哨兵走查得到。TensorList 参数（N 个 flat 张量同属一个参数位，如
+    AddN 的 inputs）不能按签名下标 1:1 对位，必须走本表。
+
+    Returns: 按重载参数序的 _SigSlot 列表，只含有签名位的参数——标量
+    attr / const / mutable / 未提供位走闭包。
+    """
+    flat_shapes = testcase.flat_tensor_view_shapes or ()
+    dist = testcase.tensor_list_dist or ()
+    groups = nest_by_distribution(list(range(len(flat_shapes))), dist)
+    # 哨兵嵌套：结构同构即可（tensor_param_bindings 只做 None / list 判断）
+    nested = [[object() for _ in g] if isinstance(g, list) else object() for g in groups]
+    bindings = plan.tensor_param_bindings(nested)
+    slots = []
+    for param in plan.overload_params:
+        entries = bindings.get(param.name) or ()
+        if not entries:
+            continue
+        if any(e[3] for e in entries):
+            raise ValueError(
+                f"TF graph mode does not support var_positional param '{param.name}' "
+                f"of {testcase.api_name}: flat signature cannot express vararg slots"
+            )
+        flat_indexes = []
+        for top_index, _container, _key, _is_vararg in entries:
+            if top_index < len(groups):
+                g = groups[top_index]
+                flat_indexes.extend(g if isinstance(g, list) else [g])
+        sig_indexes = [i for i in flat_indexes if i in specs]
+        if not sig_indexes:
+            continue
+        slots.append(_SigSlot(param.name, param.is_tensor_list, flat_indexes, sig_indexes, getters[param.name]))
+    return slots
+
+
 class TfGraphWrapper:
-    """tf.function 图包装：-c 静态 input_signature（固定 shape），-d 动态
-    （None 维）；raw_ops 按参数名绑 kwargs 传入 trace。"""
+    """tf.function 图包装：-c 静态 / -d 动态 input_signature（固定 shape /
+    None 维）。
+
+    签名结构与 eager 调用结构同构：TensorList 参数占一个嵌套槽
+    [TensorSpec, ...]（N 个 flat 张量同属一个参数位，trace 后在 wrapper 内
+    组回 list），单张量参数占一个 TensorSpec 槽；raw_ops 按参数名绑 kwargs
+    传入 trace。参数与 flat 张量的对应关系经 tensor_list_dist 分组 +
+    plan.tensor_param_bindings 走查得到。非签名参数以 eager 值烘进闭包：
+    attr 标量 trace 成 Const 节点（GE infershape 要求，tf.constant 在
+    tf.function 下只会 trace 成 Placeholder），tf.Variable 经 resource
+    capture 保身份（mutable-ref 算子要求）。
+    """
 
     def __init__(
         self,
         api_func,
-        input_signature=None,
-        api_name=None,
+        testcase,
+        plan,
+        dynamic,
         call_args=None,
         call_kwargs=None,
-        sig_idx=None,
         graph_tag=None,
     ):
         import tensorflow as tf
@@ -246,62 +355,61 @@ class TfGraphWrapper:
         from .param_extractor import resource_param_names
 
         self._api_func = api_func
-        self._api_name = api_name
-        self._input_signature = input_signature
-        self._param_names = self._extract_tensor_param_names(api_func, api_name)
-        self._sig_param_names = None
-        # tf.raw_ops.Resource* 的 DT_RESOURCE 位: trace 内 tf.Variable 须显式
-        # 取 .handle(Variable 在 op 边界被解引用为值, resource 校验必挂)
-        self._resource_names = set(resource_param_names(api_name)) if api_name else set()
+        self._api_name = testcase.api_name
+        self._resource_names = set(resource_param_names(self._api_name)) if self._api_name else set()
+        self._layout = _param_layout(plan)
+        self._getters = _param_getters(self._layout)
+        sig, sig_idx = _build_input_signature(testcase, dynamic)
+        specs = dict(zip(sig_idx or (), sig or ()))
+        self._sig_slots = _param_slots(testcase, plan, specs, self._getters) if specs else []
 
-        if self._param_names and input_signature is not None:
-            self._tf_func, sig_param_names = self._build_kw_function(
-                api_func,
-                self._param_names,
-                input_signature,
-                call_args,
-                call_kwargs,
-                sig_idx,
-                resource_names=self._resource_names,
-                graph_tag=graph_tag,
-            )
-            self._sig_param_names = set(sig_param_names)
-        elif input_signature is not None:
-            self._tf_func = tf.function(api_func, input_signature=input_signature, autograph=False)
-            self._tf_func.get_concrete_function()
+        if self._sig_slots:
+            self._tf_func = self._build_kw_function(specs, call_args, call_kwargs, graph_tag)
         else:
+            # 无签名位（全部 const/mutable/None 槽）：无签名自动 trace
             self._tf_func = tf.function(api_func, autograph=False)
 
     @staticmethod
-    def _build_kw_function(
-        api_func,
-        param_names,
-        input_signature,
-        call_args=None,
-        call_kwargs=None,
-        sig_idx=None,
-        resource_names=None,
-        graph_tag=None,
-    ):
+    def _closure_values(layout, sig_names, call_args, call_kwargs):
+        """非签名参数的 eager 值表：位置位从 args 对位（None 占位原样传）；
+        kw-only 位须值确实出现在 kwargs。"""
+        closure = {}
+        for name, pos, _is_kw_only in layout:
+            if name in sig_names:
+                continue
+            if pos is not None and pos < len(call_args):
+                closure[name] = call_args[pos]
+            elif name in call_kwargs:
+                closure[name] = call_kwargs[name]
+        return closure
+
+    @staticmethod
+    def _bake_group_members(sig_slots, call_args, call_kwargs):
+        """TensorList 组内不进签名的成员（const/None 位）记 eager 初值，
+        trace 时按成员序与签名成员重组回完整 list。"""
+        for slot in sig_slots:
+            if not slot.is_tensor_list:
+                continue
+            value = slot.getter(call_args, call_kwargs)
+            values = value if isinstance(value, (list, tuple)) else [value]
+            for idx, val in zip(slot.flat_indexes, values):
+                if idx not in slot.sig_index_set:
+                    slot.baked[idx] = val
+
+    @staticmethod
+    def _nested_signature(specs, sig_slots):
+        """嵌套 input_signature：TensorList 槽为 [TensorSpec, ...]。"""
+        return [
+            [specs[i] for i in slot.sig_indexes] if slot.is_tensor_list else specs[slot.sig_indexes[0]]
+            for slot in sig_slots
+        ]
+
+    def _build_kw_function(self, specs, call_args, call_kwargs, graph_tag):
         """Build tf.function with explicit named params matching input_signature.
 
-        tf.raw_ops.* require keyword args; we generate a wrapper with explicit
-        parameter names (matching param_names) so input_signature binds correctly,
-        and the wrapper forwards them as kwargs to the API. Params outside the
-        signature are baked into the closure: Python scalars trace as Const
-        nodes (what GE infershape requires), tf.Variable keeps its identity via
-        resource capture (what state_ops mutable-ref APIs require — a Variable
-        bound to a TensorSpec slot degrades to a SymbolicTensor and crashes on
-        ref._lazy_read).
-
-        sig_idx maps signature entry j to param_names[sig_idx[j]] (flat tensor
-        index == tensor param position; mutable/const positions are excluded
-        from the signature by the caller). Falls back to binding the first
-        len(input_signature) params when absent.
-
-        resource_names (tf.raw_ops.Resource* 的 DT_RESOURCE 位): call 时把
-        tf.Variable 换成 .handle; 无输出 raw op 在 trace 下返回 Operation,
-        tf.function 拒绝 — 降级为 None(eager 下本就返回 None)。
+        签名槽（self._sig_slots）按参数名重组：TensorList 槽在 wrapper 内
+        组回完整 list（组内 const/None 成员以 eager 初值按成员序回填）；槽外
+        参数以 eager 值烘进闭包。
 
         graph_tag: 算子节点名注入 (name=) — npu_device 动态 shape 图的 GE
         会话模型缓存按节点名复用, 同名节点会错误命中其它用例编译过的模型
@@ -310,68 +418,45 @@ class TfGraphWrapper:
         import tensorflow as tf
 
         call_args = list(call_args or [])
-        if sig_idx and all(i < len(param_names) for i in sig_idx):
-            tensor_names = [param_names[i] for i in sig_idx]
-            sig_pos = set(sig_idx)
-        else:
-            tensor_names = param_names[: len(input_signature)]
-            sig_pos = set(range(len(input_signature)))
-        closure_values = {}
-        for i, name in enumerate(param_names):
-            if i in sig_pos:
-                continue
-            if i < len(call_args):
-                closure_values[name] = call_args[i]
-            elif call_kwargs and name in call_kwargs:
-                closure_values[name] = call_kwargs[name]
+        call_kwargs = call_kwargs or {}
+        node_kwargs = unique_node_name(self._api_func, graph_tag)
+        resource_names = self._resource_names
+        sig_slots = self._sig_slots
 
-        node_kwargs = unique_node_name(api_func, graph_tag)
+        closure_values = self._closure_values(self._layout, {s.name for s in sig_slots}, call_args, call_kwargs)
+        self._bake_group_members(sig_slots, call_args, call_kwargs)
 
         def wrapper(*args):
-            kwargs = dict(zip(tensor_names, args))
-            kwargs.update(closure_values)
+            kwargs = dict(closure_values)
+            for slot, val in zip(sig_slots, args):
+                if slot.baked:
+                    baked, it = slot.baked, iter(val)
+                    kwargs[slot.name] = [baked[i] if i in baked else next(it) for i in slot.flat_indexes]
+                else:
+                    kwargs[slot.name] = val
             kwargs.update(node_kwargs)
             if resource_names:
                 for name in resource_names:
                     v = kwargs.get(name)
                     if isinstance(v, tf.Variable):
                         kwargs[name] = v.handle
-            r = api_func(**kwargs)
+            r = self._api_func(**kwargs)
             return None if isinstance(r, tf.Operation) else r
 
-        tf_func = tf.function(wrapper, input_signature=input_signature, autograph=False)
+        signature = self._nested_signature(specs, sig_slots)
+        tf_func = tf.function(wrapper, input_signature=signature, autograph=False)
         tf_func.get_concrete_function()
-        return tf_func, tensor_names
-
-    @staticmethod
-    def _extract_tensor_param_names(api_func, api_name):
-        """Extract tensor parameter names from the API signature."""
-        import inspect
-
-        try:
-            sig = inspect.signature(api_func)
-            names = []
-            for name, p in sig.parameters.items():
-                if name == "name":
-                    continue
-                if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY):
-                    names.append(name)
-                elif p.kind == inspect.Parameter.VAR_POSITIONAL:
-                    break
-            return names if names else None
-        except (ValueError, TypeError):
-            return None
+        return tf_func
 
     def __call__(self, *args, **kwargs):
-        if self._param_names:
-            call_kwargs = {}
-            for i, name in enumerate(self._param_names):
-                if i < len(args) and args[i] is not None:
-                    call_kwargs[name] = args[i]
-                elif name in kwargs and kwargs[name] is not None:
-                    call_kwargs[name] = kwargs[name]
-            # 有签名时只传签名位（其余位已烘进闭包）；无签名时全量透传
-            if self._sig_param_names is not None:
-                call_kwargs = {k: v for k, v in call_kwargs.items() if k in self._sig_param_names}
-            return self._tf_func(*call_kwargs.values())
-        return self._tf_func(*args, **kwargs)
+        if not self._sig_slots:
+            return self._tf_func(*args, **kwargs)
+        sig_args = []
+        for slot in self._sig_slots:
+            value = slot.getter(args, kwargs)
+            if slot.baked:
+                values = value if isinstance(value, (list, tuple)) else [value]
+                sig_args.append([v for i, v in zip(slot.flat_indexes, values) if i in slot.sig_index_set])
+            else:
+                sig_args.append(value)
+        return self._tf_func(*sig_args)
