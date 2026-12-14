@@ -418,6 +418,17 @@ def test_int4_2d_shape_and_odd_last_dim():
         numpy_to_torch_tensor(odd)
 
 
+@pytest.mark.parametrize("conjugate", [False, True])
+def test_torch_numpy_complex32_scalar(conjugate):
+    src = np.array([1.0, 2.0, -0.0, -3.5], dtype=np.float16)
+    scalar = numpy_to_torch_tensor(src, is_complex32=True)[1]
+    back = torch_to_numpy_tensor(scalar.conj() if conjugate else scalar)
+    expected = np.array([-0.0, 3.5 if conjugate else -3.5], dtype=np.float16)
+    assert back.shape == (2,)
+    assert back.dtype == np.float16
+    np.testing.assert_array_equal(back.view(np.uint16), expected.view(np.uint16))
+
+
 def test_torch_numpy_complex32_roundtrip():
     src = np.zeros(8, dtype=np.float16)
     src[::2] = 1.0

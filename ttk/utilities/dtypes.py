@@ -731,6 +731,9 @@ def torch_to_numpy_tensor(torch_tensor) -> numpy.ndarray:
     if torch_tensor.dtype == torch.bfloat16:
         return _torch_bfloat16_to_numpy(torch_tensor)
     if "complex32" in dtype_str:
+        # 标量没有可供 view(dtype) 扩展的末维，直接取实部和虚部两个 FP16 分量。
+        if torch_tensor.ndim == 0:
+            return torch.view_as_real(torch_tensor).numpy()
         return torch_tensor.view(torch.float16).numpy()
     if "float8" in dtype_str:
         return _torch_float8_to_numpy(torch_tensor)
