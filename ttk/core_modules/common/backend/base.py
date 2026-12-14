@@ -195,6 +195,14 @@ class Backend(ABC):
             return list(raw_inputs)
         return [self.from_numpy(arr) if arr is not None else None for arr in raw_inputs]
 
+    def _nested_result_values(self, value):
+        """Move tensor leaves to host before NumPy stacks a nested output slot."""
+        if isinstance(value, (list, tuple)):
+            return [self._nested_result_values(item) for item in value]
+        if callable(getattr(value, "numpy", None)):
+            return self.to_numpy(value)
+        return value
+
     def result_to_numpy(self, result, copy=False):
         """Convert an API result (Tensor/tuple/scalar) to list of numpy arrays."""
         if result is None:
@@ -207,6 +215,8 @@ class Backend(ABC):
                 elif hasattr(r, "numpy") and callable(r.numpy):
                     arr = self.to_numpy(r)
                     nps.append(arr.copy() if copy else arr)
+                elif isinstance(r, (list, tuple)):
+                    nps.append(np.array(self._nested_result_values(r)))
                 else:
                     nps.append(np.array(r))
             return nps

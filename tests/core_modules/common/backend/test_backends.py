@@ -203,3 +203,33 @@ def test_tf_to_numpy_normalizes_on_egress(monkeypatch):
     monkeypatch.setattr(dtypes_mod, "normalize_from_tf_dtype", lambda a: (calls.append(a), real(a))[1])
     assert backend.to_numpy(_FakeTfTensor(f32)) is f32
     assert calls == [f32], "ndarray 出口必须经 normalize_from_tf_dtype"
+
+
+def test_nested_result_uses_backend_conversion_without_flattening():
+    import numpy as np
+    import torch
+
+    backend = CpuTorchBackend()
+    output = torch.tensor([1.0, 2.0], requires_grad=True)
+    hidden = torch.tensor([[3.0, 4.0]], requires_grad=True)
+    cell = torch.tensor([[5.0, 6.0]], requires_grad=True)
+    for states in ((hidden, cell), [hidden, cell]):
+        arrays = backend.result_to_numpy((output, states), copy=True)
+        assert len(arrays) == 2
+        np.testing.assert_array_equal(arrays[0], [1.0, 2.0])
+        np.testing.assert_array_equal(arrays[1], [[[3.0, 4.0]], [[5.0, 6.0]]])
+        assert arrays[1].dtype == np.float32
+
+
+def test_nested_result_converts_deeper_tensor_leaves_and_preserves_other_slots():
+    import numpy as np
+    import torch
+
+    backend = CpuTorchBackend()
+    value = torch.tensor(7.0, requires_grad=True)
+    arrays = backend.result_to_numpy((None, [[value], [value + 1]], (2, 3), []))
+    assert len(arrays) == 4
+    assert arrays[0] is None
+    np.testing.assert_array_equal(arrays[1], [[7.0], [8.0]])
+    np.testing.assert_array_equal(arrays[2], [2, 3])
+    assert arrays[3].size == 0
