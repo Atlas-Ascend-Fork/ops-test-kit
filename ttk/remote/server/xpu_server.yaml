@@ -19,6 +19,13 @@ execution:
 # 段名 = 角色 = tf device_type.lower()（load 时校验全小写+必填 fail-fast）。
 # 每段强制 torch profile（tf-only 不支持）。
 hardware:
+  npu:
+    dev_prefix: davinci
+    torch_lib: npu                # getattr(torch, npu) + 推导 NPU_VISIBLE_DEVICES，被下行 visible_env 覆盖（sandbox=none）
+    visible_env: ASCEND_RT_VISIBLE_DEVICES
+    torch_profiler:
+      module: torch_npu.profiler      # 仅文档性质（inline 硬编码 import，不消费此键）
+      activities: [CPU, NPU]
   gpu:
     dev_prefix: nvidia
     torch_lib: cuda               # getattr(torch, cuda) + 推导 CUDA_VISIBLE_DEVICES（sandbox=none）
