@@ -95,9 +95,11 @@ def call(resolved, args, kwargs, is_tensor_method):
 
 
 def enable_requires_grad(backend, args):  # noqa: ARG001
-    """backward：浮点输入置 requires_grad（克隆后轮结构零改动——clone 保留标志）。"""
+    """backward：浮点和复数输入置 requires_grad（克隆后轮结构零改动——clone 保留标志）。"""
+    import torch
+
     for arg in args:
-        if hasattr(arg, "requires_grad_") and hasattr(arg, "is_floating_point") and arg.is_floating_point():
+        if torch.is_tensor(arg) and (arg.is_floating_point() or arg.is_complex()):
             arg.requires_grad_(True)
 
 

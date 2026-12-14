@@ -168,7 +168,7 @@ class FrameworkAdapter(ABC):
 
         backward_mode = getattr(testcase, "backward_mode", False)
         if backward_mode:
-            # backward：浮点输入自动 requires_grad=True（整数索引类天然无梯度，
+            # backward：浮点和复数输入自动 requires_grad=True（整数索引类天然无梯度，
             # autograd.grad allow_unused 兜底）。梯度是第二组返回值（unused 位过滤
             # 丢弃，golden 侧同构），追加在 outputs 尾部——比对/判据/ dump/结果打包零改动。
             self.eager_prepare_backward(backend, args)
@@ -212,7 +212,7 @@ class FrameworkAdapter(ABC):
         raise NotImplementedError(f"{self.framework} adapter does not implement eager_rounds")
 
     def eager_prepare_backward(self, backend, args):  # noqa: B027  # 可选钩子：默认无操作
-        """backward 前置（默认无操作）。torch：浮点输入置 requires_grad。"""
+        """backward 前置（默认无操作）。torch：浮点和复数输入置 requires_grad。"""
 
     def eager_backward(self, backend, output, args):
         """backward 采集（默认无梯度）。torch：autograd.grad 函数式。"""

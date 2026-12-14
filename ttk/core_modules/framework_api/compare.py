@@ -18,7 +18,7 @@ import logging
 from ttk.core_modules.common.dump import (
     DataDumper,
 )
-from ttk.utilities.dtypes import is_float_dtype
+from ttk.utilities.dtypes import DTYPE_MAP, dtype_to_name, is_float_dtype
 
 from ..common.comparison import CompareHooks, compare_with_hooks
 from ..common.comparison.resolve import resolve_tolerance
@@ -62,14 +62,13 @@ def _extend_backward_dtypes(testcase, output_dtypes):
     if not getattr(testcase, "backward_mode", False):
         return output_dtypes
     input_dtypes = testcase.flat_tensor_dtypes or ()
-    grad_count = sum(1 for d in input_dtypes if is_float_dtype(d))
-    return tuple(output_dtypes) + tuple(_matching_grad_dtypes(testcase, grad_count))
+    return tuple(output_dtypes) + tuple(d for d in input_dtypes if _supports_grad(d))
 
 
-def _matching_grad_dtypes(testcase, grad_count):
-    """梯度 dtype 逐位匹配浮点输入的声明 dtype（requires_grad 位的声明值）。"""
-    floating = [d for d in (testcase.flat_tensor_dtypes or ()) if is_float_dtype(d)]
-    return (floating * ((grad_count // max(len(floating), 1)) + 1))[:grad_count]
+def _supports_grad(dtype):
+    """Match PyTorch's differentiable input types, preserving declared aliases in the result."""
+    name = dtype if isinstance(dtype, str) else dtype_to_name(dtype)
+    return is_float_dtype(dtype) or DTYPE_MAP.get(name, name) in ("complex32", "complex64", "complex128")
 
 
 def _record_output_shapes(return_struct, arrays):

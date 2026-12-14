@@ -109,6 +109,10 @@ class TestBackwardDtypeAnchor:
     def test_mixed_dtypes_only_floating_grads(self):
         assert self._ext(("float32", "int64")) == ("float32", "float32")
 
+    def test_complex_grad_dtypes_keep_input_order(self):
+        assert self._ext(("complex64", "float32")) == ("float32", "complex64", "float32")
+        assert self._ext(("int64", "complex128")) == ("float32", "complex128")
+
     def test_noop_without_backward_mode(self):
         from ttk.core_modules.framework_api.compare import _extend_backward_dtypes
 
@@ -175,7 +179,16 @@ class TestTensorListBackward:
 
 
 class TestBackwardExecutionHelpers:
-    def test_enable_requires_grad_only_floating(self):
+    def test_complex_abs_backward(self):
+        from ttk.core_modules.framework_api.torch.eager_runner import enable_requires_grad, run_backward
+
+        x = torch.tensor([3 + 4j, 0j, -4 + 3j])
+        enable_requires_grad(None, [x])
+        grads = run_backward(None, x.abs(), [x])
+        assert len(grads) == 1
+        torch.testing.assert_close(grads[0], torch.tensor([0.6 + 0.8j, 0j, -0.8 + 0.6j]))
+
+    def test_enable_requires_grad_skips_integers(self):
         from ttk.core_modules.framework_api.torch.eager_runner import enable_requires_grad as _enable_requires_grad
 
         a = torch.randn(2, 3)
