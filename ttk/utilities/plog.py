@@ -22,8 +22,10 @@ from .file_utils import read_file
 def extract_plog_errors(max_lines=10, pid=None):
     """Extract recent error lines from the given process's plog file.
 
-    Scans ``~/ascend/log/debug/plog/plog-<pid>_*.log`` for ``[ERROR]`` lines
-    and returns the last *max_lines* entries.  Falls back to the last
+    Scans ``debug/plog`` under ``$ASCEND_PROCESS_LOG_PATH``,
+    ``$ASCEND_WORK_PATH/log``, or ``~/ascend/log``, in that order, for
+    ``plog-<pid>_*.log`` files containing ``[ERROR]`` lines and returns the last
+    *max_lines* entries.  Falls back to the last
     *max_lines* raw lines when no ``[ERROR]`` entries exist, or a placeholder
     message when no plog file is found or it cannot be read.
 
@@ -38,7 +40,11 @@ def extract_plog_errors(max_lines=10, pid=None):
         pid = os.getpid()
     if max_lines <= 0:
         return []
-    plog_home = os.path.expanduser("~/ascend/log/debug/plog")
+    process_log_path = os.environ.get("ASCEND_PROCESS_LOG_PATH")
+    work_path = os.environ.get("ASCEND_WORK_PATH")
+    log_root = process_log_path or (os.path.join(work_path, "log") if work_path else "~/ascend/log")
+    log_root = os.path.abspath(os.path.expanduser(log_root))
+    plog_home = os.path.join(log_root, "debug", "plog")
     plog_pattern = f"plog-{pid}_*.log"
     candidates = glob.glob(f"{plog_home}/{plog_pattern}")
     if not candidates:
