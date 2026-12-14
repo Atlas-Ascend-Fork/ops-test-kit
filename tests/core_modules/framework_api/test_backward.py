@@ -116,6 +116,64 @@ class TestBackwardDtypeAnchor:
         assert _extend_backward_dtypes(case, ("float32",)) == ("float32",)
 
 
+class TestTensorListBackward:
+    @pytest.mark.parametrize("container", [list, tuple])
+    def test_prepare_and_collect_in_input_order(self, container):
+        from ttk.core_modules.framework_api.torch import TorchAdapter
+
+        adapter = TorchAdapter()
+        a, b = torch.ones(2, 3), torch.ones(4, 3)
+        index = torch.arange(3)
+        tensors = container([a, b])
+        args = [tensors, None, index]
+        adapter.eager_prepare_backward(None, args)
+        assert a.requires_grad
+        assert b.requires_grad
+        assert not index.requires_grad
+        result = torch.cat(args[0]) * torch.arange(6, dtype=a.dtype).view(6, 1)
+        grads = adapter.eager_backward(None, result, args)
+        assert len(grads) == 2
+        torch.testing.assert_close(grads[0], torch.arange(2, dtype=a.dtype).view(2, 1).expand_as(a))
+        torch.testing.assert_close(grads[1], torch.arange(2, 6, dtype=b.dtype).view(4, 1).expand_as(b))
+
+    def test_tensorlist_plugin_gradients(self):
+        from ttk.core_modules.framework_api.golden import _call_plugin_with_plan
+
+        case = _make_case(
+            "torch.cat.backward",
+            tensor_view_shapes=(((2, 3), (4, 3)),),
+            tensor_dtypes=("float32",),
+            attributes={"dim": 0},
+        )
+        case.tensors = [[torch.ones(2, 3), torch.ones(4, 3)]]
+
+        def golden(tensors, dim):
+            return torch.cat(tensors, dim=dim) * 2
+
+        class Cat:
+            def __call__(self, tensors, dim):
+                return golden(tensors, dim)
+
+        def explicit(tensors, dim):
+            return (golden(tensors, dim), *(torch.full_like(t, 2) for t in tensors))
+
+        for plugin in (golden, Cat, explicit):
+            arrays = _call_plugin_with_plan(case, plugin)
+            assert [a.shape for a in arrays] == [(6, 3), (2, 3), (4, 3)]
+            for grad in arrays[1:]:
+                np.testing.assert_array_equal(grad, np.full_like(grad, 2))
+            assert not any(t.requires_grad for t in case.tensors[0])
+
+    def test_golden_includes_each_input_gradient(self):
+        from ttk.core_modules.framework_api.golden import _exec_and_convert
+
+        tensors = [torch.ones(2, 3), torch.ones(4, 3)]
+        arrays = _exec_and_convert("torch.cat", [tensors], {"dim": 0}, backward_mode=True)
+        assert [a.shape for a in arrays] == [(6, 3), (2, 3), (4, 3)]
+        for grad in arrays[1:]:
+            np.testing.assert_array_equal(grad, np.ones_like(grad))
+
+
 class TestBackwardExecutionHelpers:
     def test_enable_requires_grad_only_floating(self):
         from ttk.core_modules.framework_api.torch.eager_runner import enable_requires_grad as _enable_requires_grad

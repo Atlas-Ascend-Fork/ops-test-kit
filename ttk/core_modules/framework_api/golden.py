@@ -481,44 +481,50 @@ def _call_plugin_with_plan(testcase, func, switches=None, backend="cpu", device=
     return _call_plugin_body(testcase, func, switches, backend, device, plan, cpu_backend, use_numpy)
 
 
+def _plugin_tensor_tree(value, device, *, detach=False):
+    import torch
+
+    if isinstance(value, (list, tuple)):
+        return type(value)(_plugin_tensor_tree(item, device, detach=detach) for item in value)
+    if not isinstance(value, torch.Tensor):
+        return value
+    if detach:
+        value = value.detach()
+    return value.to(device) if device is not None else value
+
+
 def _call_plugin_body(testcase, func, switches, backend, device, plan, cpu_backend, use_numpy):
-    if isinstance(func, type):
-        return _call_class_golden(testcase, func, plan, switches, cpu_backend, device=device)
-    # Promote 时插件收升精度输入副本，testcase.tensors 原样
     promoted = _promoted_golden_inputs(testcase, switches)
     nested_inputs = promoted if promoted is not None else testcase.tensors
-    args, kwargs = build_plugin_call(
-        func, testcase, switches, plan, nested_inputs, backend=backend, use_numpy=use_numpy, device=device or "cpu"
-    )
-    if device is not None:
-        import torch
+    backward = getattr(testcase, "backward_mode", False) and detect_framework(testcase.api_name) == "torch"
+    if backward:
+        # Enable gradients only on private tensor handles, not testcase.tensors.
+        nested_inputs = _plugin_tensor_tree(nested_inputs, device, detach=True)
+        adapter = adapter_for_api_name(testcase.api_name)
+        adapter.eager_prepare_backward(cpu_backend, nested_inputs)
+    if isinstance(func, type):
+        result = _call_class_golden(testcase, func, plan, switches, nested_inputs, device=device)
+    else:
+        args, kwargs = build_plugin_call(
+            func, testcase, switches, plan, nested_inputs, backend=backend, use_numpy=use_numpy, device=device or "cpu"
+        )
+        if device is not None:
+            args = _plugin_tensor_tree(args, device)
+            kwargs = {k: _plugin_tensor_tree(v, device) for k, v in kwargs.items()}
+        result = func(*args, **kwargs)
+    arrays = cpu_backend.result_to_numpy(result)
+    # A plugin returning an explicit sequence owns its output/gradient slots.
+    if backward and getattr(result, "requires_grad", False):
+        grads = adapter.eager_backward(cpu_backend, result, nested_inputs)
+        if grads:
+            arrays.extend(cpu_backend.result_to_numpy(grads))
+    return arrays
 
-        def _to_dev(v):
-            if isinstance(v, torch.Tensor):
-                return v.to(device)
-            if isinstance(v, (list, tuple)):
-                return type(v)(_to_dev(x) for x in v)
-            return v
 
-        args = [_to_dev(a) for a in args]
-        kwargs = {k: _to_dev(v) for k, v in kwargs.items()}
-    result = func(*args, **kwargs)
-    return cpu_backend.result_to_numpy(result)
-
-
-def _call_class_golden(testcase, func, plan, switches, cpu_backend, device=None):
-    """class 形插件 golden：按名池绑定 __init__/__call__。
-
-    池 = 张量参数名绑定值（plan.tensor_param_bindings，TensorList 参数为
-    列表，Promote 时为升精度副本）+ testcase.attributes + golden_mode
-    （本例生效值）+ device（class_accepts_device 声明才注入）。device
-    非 None 时池内 torch 张量 .to(device) 上板；返回值经 result_to_numpy
-    回转。
-    """
+def _call_class_golden(testcase, func, plan, switches, nested_inputs, device=None):
+    """按名称绑定类插件，复用函数插件的升精度、设备搬运和反向准备。"""
     from ttk.core_modules.common.invoke import class_accepts_device, instantiate_and_call
 
-    promoted = _promoted_golden_inputs(testcase, switches)
-    nested_inputs = promoted if promoted is not None else testcase.tensors
     args, kwargs, _extra = plan.build_args(nested_inputs)
     pool = {}
     for name, entries in plan.tensor_param_bindings(nested_inputs).items():
@@ -527,12 +533,10 @@ def _call_class_golden(testcase, func, plan, switches, cpu_backend, device=None)
     pool.update(testcase.attributes or {})
     pool["golden_mode"] = golden_mode(testcase, switches)
     if device is not None:
-        import torch
-
-        pool = {k: (v.to(device) if isinstance(v, torch.Tensor) else v) for k, v in pool.items()}
+        pool = {k: _plugin_tensor_tree(v, device) for k, v in pool.items()}
     if class_accepts_device(func):
         pool["device"] = device or "cpu"
-    return cpu_backend.result_to_numpy(instantiate_and_call(func, pool))
+    return instantiate_and_call(func, pool)
 
 
 _cpu_backend_cache = {}

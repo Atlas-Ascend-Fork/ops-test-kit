@@ -19,6 +19,15 @@ eager_runner / graph_runner / hccl_apis / multi_device）。
 from ..adapter import FrameworkAdapter
 
 
+def _backward_inputs(args):
+    """按输入槽顺序展开 TensorList，仅用于梯度准备和采集，保留正向调用的分组。"""
+    for arg in args:
+        if isinstance(arg, (list, tuple)):
+            yield from _backward_inputs(arg)
+        else:
+            yield arg
+
+
 class TorchAdapter(FrameworkAdapter):
     """torch/torch_npu 框架适配器。"""
 
@@ -122,12 +131,12 @@ class TorchAdapter(FrameworkAdapter):
     def eager_prepare_backward(self, backend, args):
         from .eager_runner import enable_requires_grad
 
-        enable_requires_grad(backend, args)
+        enable_requires_grad(backend, _backward_inputs(args))
 
     def eager_backward(self, backend, output, args):
         from .eager_runner import run_backward
 
-        return run_backward(backend, output, args)
+        return run_backward(backend, output, _backward_inputs(args))
 
     # ── 手工签名登记（manual 表属 torch 域：hccl 生态） ──
 
