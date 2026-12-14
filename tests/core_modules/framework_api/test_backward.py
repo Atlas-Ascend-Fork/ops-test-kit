@@ -243,3 +243,74 @@ class TestBackwardExecutionHelpers:
         np.testing.assert_array_equal(actual[1], np.argsort(data))
         if suffix:
             np.testing.assert_array_equal(actual[2], np.ones_like(data))
+
+
+class TestKeywordBackwardInputs:
+    @staticmethod
+    def _cov_inputs():
+        x = torch.tensor([[1.0, 2.0, 4.0, 8.0], [3.0, 2.0, 0.0, 1.0]])
+        return x, {
+            "correction": 1,
+            "fweights": torch.tensor([1, 2, 1, 2]),
+            "aweights": torch.tensor([1.0, 2.0, 3.0, 4.0]),
+        }
+
+    @pytest.mark.parametrize("inplace", [False, True])
+    def test_eager_rounds_match_reference_slots(self, monkeypatch, tmp_path, inplace):
+        from types import SimpleNamespace
+
+        from ttk.core_modules.common.backend.cpu_torch_backend import CpuTorchBackend
+        from ttk.core_modules.framework_api import utils
+        from ttk.core_modules.framework_api.adapter import get_adapter
+        from ttk.core_modules.framework_api.golden import _exec_and_convert
+
+        x, kwargs = self._cov_inputs()
+        if inplace:
+            kwargs = {}
+        api_name, resolved = ("torch.relu_", torch.relu_) if inplace else ("torch.cov", torch.cov)
+        backend = CpuTorchBackend()
+        case = SimpleNamespace(api_name=api_name, testcase_name="backward_slots", backward_mode=True)
+        ctx = SimpleNamespace(
+            backend=backend,
+            dev_id=0,
+            switches=SimpleNamespace(task_profiling=False, root_path=str(tmp_path)),
+            resolved=resolved,
+            is_tensor_method=False,
+            warmup_count=1,
+            run_count=2,
+            deterministic_level=0,
+        )
+        ref_x, ref_kwargs = self._cov_inputs()
+        monkeypatch.setattr(utils, "prepare_device_args", lambda *a, **kw: ([x], kwargs))
+        actual, _, _ = get_adapter("torch").run_eager(
+            ctx, testcase=case, plan=None, is_inplace=inplace, raw_inputs=None
+        )
+        golden = _exec_and_convert(
+            api_name, [ref_x], {} if inplace else ref_kwargs, cpu_backend=backend, backward_mode=True
+        )
+        assert len(actual) == len(golden)
+        if not inplace:
+            assert len(actual) == 3
+            assert kwargs["aweights"].requires_grad
+            assert not kwargs["fweights"].requires_grad
+        for output, reference in zip(actual, golden):
+            np.testing.assert_allclose(output, reference)
+
+    def test_golden_keyword_weight_in_input_order(self):
+        from ttk.core_modules.framework_api.golden import _exec_and_convert
+
+        x, kwargs = self._cov_inputs()
+        result = _exec_and_convert("torch.cov", [x], kwargs, backward_mode=True)
+        assert [item.shape for item in result] == [(2, 2), (2, 4), (4,)]
+        expected = torch.autograd.grad(torch.cov(x, **kwargs).sum(), (x, kwargs["aweights"]))
+        np.testing.assert_allclose(result[1], expected[0].numpy())
+        np.testing.assert_allclose(result[2], expected[1].numpy())
+
+    def test_out_buffer_is_not_an_input(self):
+        from ttk.core_modules.framework_api.utils import backward_inputs
+
+        x, weight, out = torch.ones(3), torch.zeros(3), torch.empty(3)
+        inputs = backward_inputs([x], {"weight": weight, "out": out})
+        assert len(inputs) == 2
+        assert inputs[0] is x
+        assert inputs[1] is weight

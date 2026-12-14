@@ -183,6 +183,11 @@ def inplace_nps(backend, args, inplace_input_indexes):
     return nps
 
 
+def backward_inputs(args, kwargs):
+    """Preserve ParamPlan order, excluding the keyword-only output buffer."""
+    return [*args, *(value for name, value in kwargs.items() if name != "out")]
+
+
 def round_nps(
     backend, r, args, inplace_input_indexes, *, api_name=None, kwargs=None, adapter=None, backward_mode=False
 ):

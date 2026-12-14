@@ -43,7 +43,7 @@ from ..common.plugin import SpecResolver, get_plugin_function
 from ..common.process import process_context
 from .adapter import adapter_for_api_name
 from .info_keeper import FrameworkApiInfoKeeper
-from .utils import build_plugin_call
+from .utils import backward_inputs, build_plugin_call
 
 
 def _promote_raw_inputs(testcase, raw_inputs, switches=None):
@@ -667,17 +667,22 @@ def _exec_and_convert(api_name, args, kwargs, overload_index=0, cpu_backend=None
     convert_variables_to_handles(api_name, args, kwargs)
     from .golden import invoke_golden_api  # 惰性：execute↔golden 调用链方向
 
-    backward_adapter = adapter_for_api_name(api_name) if backward_mode else None
+    adapter = adapter_for_api_name(api_name) if backward_mode and detect_framework(api_name) == "torch" else None
+    # In-place eager rounds clone carriers before enabling gradients. Do not
+    # create a differentiable clone on the reference side alone.
+    if adapter is not None and adapter.is_inplace(resolved, is_tensor_method):
+        adapter = None
+    grad_inputs = backward_inputs(args, kwargs) if adapter is not None else []
     with cpu_backend.device_scope(dev_id):
-        if backward_adapter is not None:
-            backward_adapter.eager_prepare_backward(cpu_backend, args)
+        if adapter is not None:
+            adapter.eager_prepare_backward(cpu_backend, grad_inputs)
         if is_tensor_method:
             if args[0] is None:
                 return [None]
             result = invoke_golden_api(api_name, overload_index, getattr(args[0], resolved), args[1:], kwargs)
         else:
             result = invoke_golden_api(api_name, overload_index, resolved, args, kwargs)
-        grads = backward_adapter.eager_backward(cpu_backend, result, args) if backward_adapter is not None else None
+        grads = adapter.eager_backward(cpu_backend, result, grad_inputs) if adapter is not None else None
     nps = cpu_backend.result_to_numpy(result)
     if grads:
         nps.extend(cpu_backend.result_to_numpy(grads))

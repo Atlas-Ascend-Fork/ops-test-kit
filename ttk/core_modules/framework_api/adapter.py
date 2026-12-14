@@ -115,6 +115,7 @@ class FrameworkAdapter(ABC):
         from .utils import (
             _declared_inplace_keys,
             _eager_mutable_keys,
+            backward_inputs,
             finalize_det_status,
             prepare_device_args,
             resolve_npu_preprocess_hook,
@@ -171,7 +172,7 @@ class FrameworkAdapter(ABC):
             # backward：浮点和复数输入自动 requires_grad=True（整数索引类天然无梯度，
             # autograd.grad allow_unused 兜底）。梯度是第二组返回值（unused 位过滤
             # 丢弃，golden 侧同构），追加在 outputs 尾部——比对/判据/ dump/结果打包零改动。
-            self.eager_prepare_backward(backend, args)
+            self.eager_prepare_backward(backend, backward_inputs(args, kwargs))
 
         result, result_nps, md5_list = self.eager_rounds(
             ctx,

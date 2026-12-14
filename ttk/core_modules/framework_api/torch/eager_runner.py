@@ -32,7 +32,7 @@ def run_torch_eager_rounds(
     (result, result_nps, md5_list)，result_nps 为末轮输出的 numpy。
     """
     from ...kernel.device_state import clear_device_state
-    from ..utils import compute_output_md5, output_nps, round_nps
+    from ..utils import backward_inputs, compute_output_md5, output_nps, round_nps
 
     # ctx.resolved 由 worker 共享给 graph，包装产物仅在 eager 内使用、不回写 ctx
     resolved = adapter.wrap_eager(ctx.resolved, api_name, ctx.backend)
@@ -54,7 +54,7 @@ def run_torch_eager_rounds(
                 if backward_mode:
                     # forward（采集窗口【外】）→ 只采反向（resume 动态窗口；
                     # torch_npu resume 支持为真机验证点，不支持时 degrade 窗口全收）
-                    grads = adapter.eager_backward(ctx.backend, r, args)
+                    grads = adapter.eager_backward(ctx.backend, r, backward_inputs(args, kwargs))
                     r = (r, grads) if grads is not None else r
                 if is_warmup:
                     profiler.step()
