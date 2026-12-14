@@ -634,10 +634,12 @@ def _run_api(api_name, raw_inputs, testcase, backend, dev_id=0, api_info=None):
         args, kwargs, _ = plan.build_args(nested)
         oidx = plan.overload_index
 
-    return _exec_and_convert(api_name, args, kwargs, oidx, backend, dev_id=scope_dev)
+    return _exec_and_convert(
+        api_name, args, kwargs, oidx, backend, dev_id=scope_dev, backward_mode=getattr(testcase, "backward_mode", False)
+    )
 
 
-def _exec_and_convert(api_name, args, kwargs, overload_index=0, cpu_backend=None, dev_id=0):
+def _exec_and_convert(api_name, args, kwargs, overload_index=0, cpu_backend=None, dev_id=0, backward_mode=False):
     """Execute API and convert result to list of numpy arrays.
 
     dev_id 仅 NPU 分支使用（CPU 恒 0）；backend 为 NPU 时经
@@ -650,8 +652,6 @@ def _exec_and_convert(api_name, args, kwargs, overload_index=0, cpu_backend=None
     if cpu_backend is None:
         cpu_backend = _get_cpu_backend(detect_framework(api_name))
     if cpu_backend.is_npu():
-        from .adapter import adapter_for_api_name
-
         resolved = adapter_for_api_name(api_name).wrap_eager(resolved, api_name, cpu_backend)
     # tf.raw_ops.Resource* 的 DT_RESOURCE 位: tf.Variable 须显式传 .handle
     # (op 边界会自动解引用为值); args 按下标、kwargs 按名对位, 就地替换。
@@ -663,14 +663,20 @@ def _exec_and_convert(api_name, args, kwargs, overload_index=0, cpu_backend=None
     convert_variables_to_handles(api_name, args, kwargs)
     from .golden import invoke_golden_api  # 惰性：execute↔golden 调用链方向
 
+    backward_adapter = adapter_for_api_name(api_name) if backward_mode else None
     with cpu_backend.device_scope(dev_id):
+        if backward_adapter is not None:
+            backward_adapter.eager_prepare_backward(cpu_backend, args)
         if is_tensor_method:
             if args[0] is None:
                 return [None]
             result = invoke_golden_api(api_name, overload_index, getattr(args[0], resolved), args[1:], kwargs)
         else:
             result = invoke_golden_api(api_name, overload_index, resolved, args, kwargs)
+        grads = backward_adapter.eager_backward(cpu_backend, result, args) if backward_adapter is not None else None
     nps = cpu_backend.result_to_numpy(result)
+    if grads:
+        nps.extend(cpu_backend.result_to_numpy(grads))
     if result is None and mutable_vars:
         nps = read_mutable_values(mutable_vars)
     return nps

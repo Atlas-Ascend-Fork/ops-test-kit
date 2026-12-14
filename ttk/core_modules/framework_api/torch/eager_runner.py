@@ -108,12 +108,11 @@ def run_backward(backend, output, args):  # noqa: ARG001
     from torch import autograd
 
     grad_inputs = [a for a in args if hasattr(a, "requires_grad") and a.requires_grad]
-    if not grad_inputs or output is None or not getattr(output, "requires_grad", False):
+    if not grad_inputs:
         return None
-    if isinstance(output, (tuple, list)):
-        outputs = [o for o in output if getattr(o, "requires_grad", False)]
-    else:
-        outputs = [output]
+    # Named tuples such as torch.sort carry requires_grad on their values, not on the container.
+    candidates = output if isinstance(output, (tuple, list)) else (output,)
+    outputs = [o for o in candidates if getattr(o, "requires_grad", False)]
     if not outputs:
         return None
     # 非标量输出需显式 grad_outputs（ones_like——全 1 种子，与数值内容无关）

@@ -148,3 +148,27 @@ class TestBackwardExecutionHelpers:
         grads = _run_backward(None, out, [a, b])
         assert len(grads) == 1
         assert torch.equal(grads[0], torch.full((2, 3), 2.0))
+
+    @pytest.mark.parametrize("container", [tuple, list])
+    def test_run_backward_selects_differentiable_outputs(self, container):
+        from ttk.core_modules.framework_api.torch.eager_runner import run_backward
+
+        x = torch.arange(6.0, requires_grad=True)
+        out = container([x * 2, x.detach(), None, x * 3])
+        grads = run_backward(None, out, [x])
+        assert len(grads) == 1
+        assert torch.equal(grads[0], torch.full_like(x, 5.0))
+        assert run_backward(None, (x.detach(), None), [x]) is None
+
+    @pytest.mark.parametrize("suffix", ["", ".backward"])
+    def test_sort_golden_keeps_indices_and_appends_only_input_gradient(self, suffix):
+        from ttk.core_modules.framework_api.golden import generate_golden
+
+        case = _make_case("torch.sort" + suffix, tensor_view_shapes=((2, 3),), tensor_dtypes=("float32",))
+        data = np.array([[3, 1, 2], [4, 6, 5]], dtype=np.float32)
+        actual = generate_golden(case, [data])
+        assert len(actual) == (3 if suffix else 2)
+        np.testing.assert_array_equal(actual[0], np.sort(data))
+        np.testing.assert_array_equal(actual[1], np.argsort(data))
+        if suffix:
+            np.testing.assert_array_equal(actual[2], np.ones_like(data))
