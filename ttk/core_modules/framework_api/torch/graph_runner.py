@@ -570,7 +570,7 @@ def execute_graph(
     mode_str = "aclgraph" if is_aclgraph else ("dynamic" if dynamic else "static")
     logging.info(f"Executing graph mode: {mode_str}")
 
-    args, kwargs = prepare_device_args(testcase, backend, dev_id, plan, raw_inputs)
+    args, kwargs = prepare_device_args(testcase, backend, dev_id, plan, raw_inputs, graph_mode=True)
     round_reset = _resolve_generator_round_reset(args, kwargs, backend, dev_id, testcase, is_aclgraph)
     # Companion operators such as metadata run eagerly before ACLGraph capture.
     with _aclgraph_core_limit_context(switches.core_limit if is_aclgraph else None, dev_id):

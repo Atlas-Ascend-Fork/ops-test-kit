@@ -120,7 +120,7 @@ def resolve_npu_preprocess_hook(testcase, switches):
     return SpecResolver(testcase.api_name, "e2e", switches.plugin_path).resolve_npu_preprocess()
 
 
-def prepare_device_args(testcase, backend, dev_id, plan, raw_inputs, adapter=None):
+def prepare_device_args(testcase, backend, dev_id, plan, raw_inputs, adapter=None, graph_mode=False):
     """Prepare device tensors and build args/kwargs for API execution.
 
     Shared logic between eager and graph execution modes:
@@ -129,6 +129,7 @@ def prepare_device_args(testcase, backend, dev_id, plan, raw_inputs, adapter=Non
        (torch: npu format cast; tf: mutable-ref reset + const-value slots)
     3. Apply tensor list distribution if needed
     4. Build args/kwargs using plan
+    5. graph_mode 时把 4bit 输入 view 成 uint8 打包载体（eager 原生直递）
 
     Args:
         testcase: TestcaseE2e
@@ -137,6 +138,7 @@ def prepare_device_args(testcase, backend, dev_id, plan, raw_inputs, adapter=Non
         plan: ParamPlan
         raw_inputs: numpy input arrays
         adapter: FrameworkAdapter（None 时按 api_name 前缀解析）
+        graph_mode: 图模式标志（static/dynamic/aclgraph 为 True，eager 为 False）
 
     Returns:
         tuple: (args, kwargs) ready for API call
@@ -163,10 +165,41 @@ def prepare_device_args(testcase, backend, dev_id, plan, raw_inputs, adapter=Non
     # raw_inputs 是原始 numpy 输入, 不被任何执行阶段改写。复位/const 位/format_cast
     # 均经 adapter.bind_tensors（torch/tf 各自实现）。
     dev_tensors = adapter.bind_tensors(testcase, backend, dev_tensors, raw_inputs)
+    if graph_mode:
+        _apply_graph_4bit_tensors(testcase, dev_tensors)
     dist = testcase.tensor_list_dist
     nested_tensors = nest_by_distribution(dev_tensors, dist) if dist else dev_tensors
     args, kwargs, _ = plan.build_args(nested_tensors)
     return args, kwargs
+
+
+def _apply_graph_4bit_tensors(testcase, dev_tensors):
+    """图模式 4bit 输入按 uint8 打包载体调用（view 位保持，字节/shape 不变）。
+
+    torchair 图链路收不了原生 4bit dtype 张量（C++ dtype 映射表无对应
+    ScalarType），4bit 只能以 uint8 载体入图，逻辑 dtype 由算子侧 x_dtype
+    一类参数声明；eager 直递原生形态（op-plugin 按张量 dtype 判定），
+    不做该转换。旧 torch 物化本就是 uint8，view 后不变。
+
+    在扁平张量池上做（nest/参数装配前）：位置参数、keyword 参数、
+    TensorList 成员、*args 张量同批覆盖，无需按参数绑定过滤。
+    """
+    dtypes = getattr(testcase, "flat_tensor_dtypes", None) or ()
+    if dtypes and not any(is_4bit_dtype(d) for d in dtypes if d is not None):
+        return
+    import torch
+
+    for idx, tensor in enumerate(dev_tensors):
+        if not isinstance(tensor, torch.Tensor) or not is_4bit_dtype(str(tensor.dtype)):
+            continue
+        dev_tensors[idx] = tensor.view(torch.uint8)
+        logging.info(
+            "[%s] graph 4bit carrier: slot %d %s -> uint8 %s",
+            testcase.testcase_name,
+            idx,
+            tensor.dtype,
+            tuple(dev_tensors[idx].shape),
+        )
 
 
 def inplace_nps(backend, args, inplace_input_indexes):
