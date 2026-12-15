@@ -158,6 +158,11 @@ class Mc2Instance:
             flags=self.config.flag_fields(),
         )
         logging.info("[mc2] %d case(s) from %s/%s", len(self.cases), self.config.table, self.config.sheet)
+        # An empty run must never reach execute() and exit 0 as if it had passed.
+        if not self.cases:
+            raise RuntimeError(
+                f"no case selected from {self.config.table} (sheet {self.config.sheet!r}); check the table and --ti"
+            )
 
         world_size = int(self.config.world_size or 1)
         physical = self._physical_devices()

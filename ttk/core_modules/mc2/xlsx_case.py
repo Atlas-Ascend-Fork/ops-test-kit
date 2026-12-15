@@ -132,7 +132,12 @@ def load_cases(
         else:
             logging.warning("--ti %s is outside the %d case row(s) of sheet %s", idx, len(body), sheet)
     if not positions:
-        logging.warning("--ti %s selects no case in sheet %s", list(indexes), sheet)
+        # Selecting nothing is not a valid run -- it would execute zero cases and
+        # exit 0. A partial miss stays a warning above so a shrunken table still runs.
+        raise ValueError(
+            f"--ti {list(indexes)} selects no case in {table_file} (sheet {sheet!r}, "
+            f"{len(body)} case row(s)); the indexes are 0-based and must be < {len(body)}"
+        )
     return [table.build(body[pos], pos + 1) for pos in positions]
 
 
