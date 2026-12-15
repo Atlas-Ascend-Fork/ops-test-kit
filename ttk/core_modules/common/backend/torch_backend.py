@@ -214,6 +214,10 @@ class TorchBackend(Backend):
             return type(tensor)(self.clone(x) for x in tensor)
         if tensor.is_contiguous():
             return tensor.clone()
+        if tensor.requires_grad and torch.is_grad_enabled():
+            # Rebuilding a strided view from raw storage loses the autograd edge.
+            # Keep its gaps intact and connect only the visible elements.
+            return self._clone_full_storage(tensor.detach()).copy_(tensor)
         return self._clone_full_storage(tensor)
 
     def is_npu_only(self, api_name: str) -> bool:

@@ -667,22 +667,29 @@ def _exec_and_convert(api_name, args, kwargs, overload_index=0, cpu_backend=None
     convert_variables_to_handles(api_name, args, kwargs)
     from .golden import invoke_golden_api  # 惰性：execute↔golden 调用链方向
 
-    adapter = adapter_for_api_name(api_name) if backward_mode and detect_framework(api_name) == "torch" else None
-    # In-place eager rounds clone carriers before enabling gradients. Do not
-    # create a differentiable clone on the reference side alone.
-    if adapter is not None and adapter.is_inplace(resolved, is_tensor_method):
-        adapter = None
-    grad_inputs = backward_inputs(args, kwargs) if adapter is not None else []
+    backward_adapter = (
+        adapter_for_api_name(api_name) if backward_mode and detect_framework(api_name) == "torch" else None
+    )
+    grad_inputs = backward_inputs(args, kwargs) if backward_mode else ()
     with cpu_backend.device_scope(dev_id):
-        if adapter is not None:
-            adapter.eager_prepare_backward(cpu_backend, grad_inputs)
+        if backward_adapter is not None:
+            from .utils import _eager_mutable_keys
+
+            backward_adapter.eager_prepare_backward(cpu_backend, grad_inputs)
+            inplace = backward_adapter.is_inplace(resolved, is_tensor_method)
+            keys = _eager_mutable_keys(backward_adapter, api_name, args, kwargs, inplace)
+            if keys:
+                args = list(args)
+                cpu_backend.prepare_mutable_rounds(args, kwargs, keys, 1)(0)
         if is_tensor_method:
             if args[0] is None:
                 return [None]
             result = invoke_golden_api(api_name, overload_index, getattr(args[0], resolved), args[1:], kwargs)
         else:
             result = invoke_golden_api(api_name, overload_index, resolved, args, kwargs)
-        grads = adapter.eager_backward(cpu_backend, result, grad_inputs) if adapter is not None else None
+        grads = (
+            backward_adapter.eager_backward(cpu_backend, result, grad_inputs) if backward_adapter is not None else None
+        )
     nps = cpu_backend.result_to_numpy(result)
     if grads:
         nps.extend(cpu_backend.result_to_numpy(grads))

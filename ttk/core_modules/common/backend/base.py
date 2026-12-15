@@ -115,8 +115,12 @@ class Backend(ABC):
         键约定：int = args 下标；str = kwargs 参数名。默认实现逐轮换新克隆
         （torch 原地算子需要干净载体）；keys 为空时 load 为 no-op。
         """
-        backups = {key: self.clone(args[key] if isinstance(key, int) else kwargs[key]) for key in keys}
-        clones = {key: [self.clone(backup) for _ in range(total)] for key, backup in backups.items()}
+        # Build every round directly from the original input. A shared intermediate
+        # clone can retain saved autograd state that the first backward frees.
+        clones = {}
+        for key in keys:
+            source = args[key] if isinstance(key, int) else kwargs[key]
+            clones[key] = [self.clone(source) for _ in range(total)]
 
         def load(i):
             for key, round_carriers in clones.items():

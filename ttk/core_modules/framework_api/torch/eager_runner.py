@@ -42,6 +42,9 @@ def run_torch_eager_rounds(
     total = ctx.warmup_count + ctx.run_count
     # spec 物化对象的轮前复位（run_eager 挂载；与 mutable_loader 的张量槽复位同理）
     round_reset = getattr(ctx, "round_reset", None)
+    # The loader replaces mutable slots, and an in-place result aliases the replacement.
+    # Differentiate with respect to the inputs before that replacement.
+    grad_inputs = backward_inputs(args, kwargs) if backward_mode else ()
     with profiler:
         for i in range(total):
             clear_device_state(ctx.switches)  # 同进程轮前 RTS 清（裸 aclrt 与 torch_npu 共存）
@@ -54,7 +57,7 @@ def run_torch_eager_rounds(
                 if backward_mode:
                     # forward（采集窗口【外】）→ 只采反向（resume 动态窗口；
                     # torch_npu resume 支持为真机验证点，不支持时 degrade 窗口全收）
-                    grads = adapter.eager_backward(ctx.backend, r, backward_inputs(args, kwargs))
+                    grads = adapter.eager_backward(ctx.backend, r, grad_inputs)
                     r = (r, grads) if grads is not None else r
                 if is_warmup:
                     profiler.step()

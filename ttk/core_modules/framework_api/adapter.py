@@ -164,15 +164,16 @@ class FrameworkAdapter(ABC):
         inplace_idxs |= _declared_inplace_keys(self, testcase.api_name, args, kwargs, inplace_input_indexes)
 
         total = ctx.warmup_count + ctx.run_count
-        # 逐轮可变槽载体预置（backend 封装：torch 逐轮克隆 / tf 同变量 assign 复位）
-        mutable_loader = backend.prepare_mutable_rounds(args, kwargs, inplace_idxs, total)
-
         backward_mode = getattr(testcase, "backward_mode", False)
         if backward_mode:
             # backward：浮点和复数输入自动 requires_grad=True（整数索引类天然无梯度，
             # autograd.grad allow_unused 兜底）。梯度是第二组返回值（unused 位过滤
             # 丢弃，golden 侧同构），追加在 outputs 尾部——比对/判据/ dump/结果打包零改动。
             self.eager_prepare_backward(backend, backward_inputs(args, kwargs))
+
+        # 先在原始输入启用梯度，逐轮克隆才能保留到原始输入的反向路径。
+        # 逐轮可变槽载体预置（backend 封装：torch 逐轮克隆 / tf 同变量 assign 复位）
+        mutable_loader = backend.prepare_mutable_rounds(args, kwargs, inplace_idxs, total)
 
         result, result_nps, md5_list = self.eager_rounds(
             ctx,

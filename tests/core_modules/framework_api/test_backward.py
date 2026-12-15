@@ -245,6 +245,42 @@ class TestBackwardExecutionHelpers:
             np.testing.assert_array_equal(actual[2], np.ones_like(data))
 
 
+@pytest.mark.parametrize("strided", [False, True])
+def test_inplace_backward_uses_original_input_each_round(monkeypatch, tmp_path, strided):
+    from types import SimpleNamespace
+
+    from ttk.core_modules.common.backend.cpu_torch_backend import CpuTorchBackend
+    from ttk.core_modules.framework_api import utils
+    from ttk.core_modules.framework_api.adapter import get_adapter
+    from ttk.core_modules.framework_api.golden import _exec_and_convert
+
+    source = torch.tensor([[-2.0, 3.0], [1.0, -4.0]])
+    if strided:
+        source = source.t()
+    original = source.clone()
+    backend = CpuTorchBackend()
+    adapter = get_adapter("torch")
+    case = SimpleNamespace(api_name="torch.relu_", testcase_name="relu_inplace", backward_mode=True)
+    ctx = SimpleNamespace(
+        backend=backend,
+        dev_id=0,
+        switches=SimpleNamespace(task_profiling=False, root_path=str(tmp_path)),
+        resolved=torch.relu_,
+        is_tensor_method=False,
+        warmup_count=1,
+        run_count=2,
+        deterministic_level=0,
+    )
+    monkeypatch.setattr(utils, "prepare_device_args", lambda *a, **kw: ([source], {}))
+    actual, _, _ = adapter.run_eager(ctx, testcase=case, plan=None, is_inplace=True, raw_inputs=None)
+    golden = _exec_and_convert(case.api_name, [original.clone()], {}, cpu_backend=backend, backward_mode=True)
+    for outputs in (actual, golden):
+        assert len(outputs) == 2
+        np.testing.assert_array_equal(outputs[0], original.relu().numpy())
+        np.testing.assert_array_equal(outputs[1], (original > 0).float().numpy())
+    torch.testing.assert_close(source, original)
+
+
 class TestKeywordBackwardInputs:
     @staticmethod
     def _cov_inputs():
