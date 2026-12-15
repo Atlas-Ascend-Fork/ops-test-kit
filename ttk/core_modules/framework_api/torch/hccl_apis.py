@@ -13,8 +13,8 @@ mindspeed hccl 通信算子手工签名表。
 
 torch_npu 系不登记：torch_npu ≥2.9 起 npu._schemas（aten 权威源，解析链第一
 优先级）可完整解析（参数/类型/可选性齐全）；手工快照易与权威 schema 脱节
-（参数名演化后按旧表对账会误判用例）。hcom/world_size 注入位语义由
-testcase.RUNTIME_INJECTED_PARAMS 通用豁免承担。防腐化断言见
+（参数名演化后按旧表对账会误判用例）。hcom/world_size 由多卡 worker
+在通信域初始化后注入。防腐化断言见
 tests/core_modules/framework_api/test_hccl_apis.py。
 
 装载方式：**惰性**——param_extractor.get_api_params 首查时经

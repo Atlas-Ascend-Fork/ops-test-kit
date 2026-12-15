@@ -118,7 +118,7 @@ def match_overload(api_name, input_tensor_count, attributes=None, tensor_distrib
     """Match testcase to a specific overload signature.
 
     Matching criteria (in order):
-        1. Input tensor count (excluding out) must fit required..total range
+        1. Reject excess inputs. Prefer complete signatures over ones with missing inputs.
         2. Tensor distribution must match (TensorList vs Tensor)
         3. Attribute key overlap — prefer overload whose non-tensor param names
            have the most overlap with provided attributes
@@ -151,18 +151,16 @@ def match_overload(api_name, input_tensor_count, attributes=None, tensor_distrib
         shape_covered = min(input_tensor_count, len(input_tensors))
         scalar_cover = sum(1 for p in input_tensors[shape_covered:] if p.name in attrs and p.name != "self")
         effective_count = input_tensor_count + scalar_cover
-        if has_var:
-            if effective_count < required:
-                continue
-        else:
-            total = len(input_tensors)
-            if effective_count < required or effective_count > total:
-                continue
+        if not has_var and effective_count > len(input_tensors):
+            continue
+        missing = max(0, required - effective_count)
 
         if tensor_distribution is not None:
             type_ok = True
             non_var_tensors = [p for p in input_tensors if not getattr(p, "is_var_positional", False)]
             for idx in range(min(input_tensor_count, len(non_var_tensors))):
+                if tensor_distribution[idx] is None:
+                    continue  # An absent input has no Tensor/TensorList type to check.
                 if tensor_distribution[idx]:
                     param = non_var_tensors[idx]
                     if not param.is_tensor_list:
@@ -176,16 +174,24 @@ def match_overload(api_name, input_tensor_count, attributes=None, tensor_distrib
             if not type_ok:
                 continue
 
+        # 缺少位置属性时仍可调用。优先选择无需在已传张量前补 None 的重载，
+        # 例如 where(condition, x) 应保留 x 在第二位。
+        if shape_covered and len(info.overloads) > 1:
+            last_tensor = overload_params.index(input_tensors[shape_covered - 1])
+            missing += sum(
+                1
+                for p in overload_params[:last_tensor]
+                if not p.is_tensor_like and not p.is_keyword_only and not p.is_optional and p.name not in attrs
+            )
         non_tensor_names = {p.name for p in overload_params if not p.is_tensor_like and p.name != "out"}
         key_score = len(attrs & non_tensor_names)
-        candidates.append((key_score, oidx, overload_params))
+        candidates.append(((-missing, key_score), oidx, overload_params))
 
     if not candidates:
         return None, -1
 
-    candidates.sort(key=lambda x: -x[0])
-    top_key_score = candidates[0][0]
-    tied = [(ks, oidx, op) for ks, oidx, op in candidates if ks == top_key_score]
+    best_score = max(entry[0] for entry in candidates)
+    tied = [entry for entry in candidates if entry[0] == best_score]
 
     if len(tied) > 1:
         value_scored = [(ks, _score_attr_type_compatibility(op, attr_values), oidx, op) for ks, oidx, op in tied]

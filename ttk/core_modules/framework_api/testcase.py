@@ -17,16 +17,9 @@ import logging
 
 from ttk.core_modules.common.testcase.api_base import ApiTestcaseBase
 from ttk.core_modules.common.testcase.field_types import FIELD_TYPES
-from ttk.core_modules.framework_api.api_param import ParamPlan, match_overload
+from ttk.core_modules.framework_api.api_param import ParamPlan, input_slot_indexes, match_input_slots
 from ttk.utilities import get, shape_stride
 from ttk.utilities.container import flatten_by_distribution, flatten_groups
-
-# 通信算子的运行时注入位：值由多卡 worker 在通信域初始化后物化
-# （multi_device.py: init_process_group → get_hccl_comm_name / len(device_ids)），
-# 非 CSV 声明——签名里它们是必选参数（npu._schemas 如此），校验层须豁免
-# "必选非张量参数必须出现在 attributes" 规则，否则 hccl 用例误报
-# MISSING_REQUIRED_ATTR。张量计数对账不受影响（str/int 非 tensor-like）。
-RUNTIME_INJECTED_PARAMS = {"hcom", "world_size", "ep_hcomm", "tp_hcomm"}
 
 
 class TestcaseE2e(ApiTestcaseBase):
@@ -194,17 +187,7 @@ class TestcaseE2e(ApiTestcaseBase):
                 logging.warning(f"[{self.testcase_name}] get_api_info returned None for {self.api_name}")
                 return None
 
-            input_count = self._resolve_input_tensor_count()
-            dist = self.tensor_list_dist
-            tensor_distribution = [d > 0 for d in dist] if dist else None
-
-            params, oidx = match_overload(
-                self.api_name,
-                input_count,
-                attributes=self.attributes,
-                tensor_distribution=tensor_distribution,
-                api_info=info,
-            )
+            params, oidx = self._select_overload(info)
             if params is None:
                 return None
 
@@ -223,26 +206,13 @@ class TestcaseE2e(ApiTestcaseBase):
             logging.warning(f"[{self.testcase_name}] get_param_plan raised for {self.api_name}", exc_info=True)
             return None
 
-    def _resolve_input_tensor_count(self):
-        """输入张量位计数：剔除输出位与 None 槽（对齐 match_overload 的 input_tensor_count 口径）。"""
-        out_indices = set(self.output_tensor_indexes or ())
-        top_count = len(self.tensor_view_shapes or ())
-        if self._is_inplace_tensor_method(self.api_name):
-            return top_count
-        return sum(1 for i in range(top_count) if self.tensor_view_shapes[i] is not None and i not in out_indices)
+    def _select_overload(self, info):
+        return match_input_slots(
+            info, self.tensor_view_shapes or (), self.output_tensor_indexes, self.attributes, self.tensor_list_dist
+        )
 
     def _matched_overload(self, info):
-        """精确重载匹配（属性键重叠打分为主）；无候选时返回 None。"""
-        input_count = self._resolve_input_tensor_count()
-        dist = self.tensor_list_dist
-        tensor_distribution = [d > 0 for d in dist] if dist else None
-        _, oidx = match_overload(
-            self.api_name,
-            input_count,
-            attributes=self.attributes,
-            tensor_distribution=tensor_distribution,
-            api_info=info,
-        )
+        _, oidx = self._select_overload(info)
         if oidx is None or oidx < 0 or oidx >= len(info.overloads):
             return None
         return info.overloads[oidx]
@@ -490,42 +460,29 @@ class TestcaseE2e(ApiTestcaseBase):
         self._check_dyn_shape_slots()
 
     def _validate_api_contract(self):
-        """API 签名侧：重载匹配、必选属性与 out 参数对账。"""
+        """校验输入张量的类型、数量上限和输出声明，缺少必选参数由算子处理。"""
         self._check_api_signature()
         self._check_output_slots()
 
     def _check_declarations(self):
-        """声明基础校验：api_name 非空；无 shapes 时须为输入张量全部可选的算子；
-        有 shapes 须有 dtypes。"""
+        """校验 API 名称与张量声明，有 shapes 时须有 dtypes。"""
         if not self.api_name:
             self.is_valid = False
             self.fail_reason = "api_name is empty"
             return
-        if not self.tensor_view_shapes:
-            info = self._check_missing_shapes()
-            if info is None:
-                return
-        if self.tensor_view_shapes and not self.tensor_dtypes:
-            self.is_valid = False
-            self.fail_reason = "tensor_dtypes is empty"
-
-    def _check_missing_shapes(self):
-        """shapes 为空时校验 API 类型：输入张量全部可选的算子（如 torch.zeros）
-        放行并返回签名，其余判无效。解析失败报 API_PARSE_FAIL。"""
-        info = self.get_api_info()
-        if info is None:
+        # 形状整列为 None 时与空元组等价，元组内的 None 仍占一个参数位置。
+        if self.tensor_view_shapes is None:
+            self.tensor_view_shapes = ()
+        if not self.tensor_view_shapes and self.tensor_dtypes is None:
+            self.tensor_dtypes = ()
+        if not self.tensor_view_shapes and self.get_api_info() is None:
             self._report_api_parse_failure()
             self.is_valid = False
             self.fail_reason = "tensor_view_shapes is empty"
-            return None
-        required_min = min(
-            sum(1 for p in [pp for pp in ov.params if pp.is_tensor_like] if not p.is_optional) for ov in info.overloads
-        )
-        if required_min == 0:
-            return info
-        self.is_valid = False
-        self.fail_reason = "tensor_view_shapes is empty"
-        return None
+            return
+        if self.tensor_view_shapes and not self.tensor_dtypes:
+            self.is_valid = False
+            self.fail_reason = "tensor_dtypes is empty"
 
     @staticmethod
     def _is_inplace_tensor_method(api_name):
@@ -536,7 +493,7 @@ class TestcaseE2e(ApiTestcaseBase):
     def _fill_inplace_output_slot(self):
         if not self._is_inplace_tensor_method(self.api_name):
             return
-        if not self.output_tensor_indexes:
+        if self.tensor_view_shapes and not self.output_tensor_indexes:
             self.output_tensor_indexes = (0,)
 
     def _check_api_signature(self):
@@ -643,19 +600,28 @@ class TestcaseE2e(ApiTestcaseBase):
             for ov in info.overloads
         )
 
-    @staticmethod
-    def _has_no_required_input(info) -> bool:
-        """输入张量全部可选：所有重载均无必选输入张量（如 torch.zeros，out 为可选）。"""
-        return TestcaseE2e._required_input_tensor_count(info) == 0
-
     def _check_tensor_declaration(self, info):
-        """张量声明对账：全输出拒绝 + 重载匹配；输入张量全部可选的算子
-        （如 torch.zeros）没有必选输入可对账，直接豁免。"""
-        if self._has_no_required_input(info):
+        """校验和参数装配共用同一组输入位置及重载规则。"""
+        if self.tensor_view_shapes and self._check_all_tensors_output(info):
             return
-        if self._check_all_tensors_output(info):
+        if self._matched_overload(info) is not None:
             return
-        self._check_overload_match(info)
+
+        indexes = input_slot_indexes(self.api_name, self.tensor_view_shapes, self.output_tensor_indexes)
+        self.is_valid = False
+        max_inputs = self._max_input_tensors(info)
+        if len(indexes) > max_inputs and not any(ov.layout.has_var_input for ov in info.overloads):
+            self.fail_reason = "INPUT_COUNT_EXCEEDED"
+            logging.error(
+                f"API [{self.api_name}] has at most {max_inputs} input tensor(s), "
+                f"but testcase configured {len(indexes)}. (source: {info.source})"
+            )
+        else:
+            self.fail_reason = "PARAM_TYPE_MISMATCH"
+            logging.error(
+                f"API [{self.api_name}] input type (Tensor/TensorList) does not match an overload. "
+                f"tensor_list_dist={self.tensor_list_dist}. (source: {info.source})"
+            )
 
     def _check_all_tensors_output(self, info):
         """Fail if all tensors are marked as output with none left as input."""
@@ -668,6 +634,8 @@ class TestcaseE2e(ApiTestcaseBase):
         if input_count > 0:
             return False
         required_min = self._required_input_tensor_count(info)
+        if not required_min:
+            return False
         self.is_valid = False
         self.fail_reason = "ALL_TENSORS_MARKED_OUTPUT"
         logging.error(
@@ -677,216 +645,6 @@ class TestcaseE2e(ApiTestcaseBase):
             f"(source: {info.source})"
         )
         return True
-
-    @staticmethod
-    def _classify_input_types(input_shapes):
-        """逐位标出是否 TensorList 嵌套；None 槽标 False（无形状信息）。"""
-        return [
-            False
-            if element is None
-            else isinstance(element, (tuple, list)) and len(element) > 0 and isinstance(element[0], (tuple, list))
-            for element in input_shapes
-        ]
-
-    def _count_scalar_attrs_for_tensor_params(self, info):
-        """Count tensor-like params satisfied by scalar values in attributes."""
-        if not self.attributes:
-            return 0
-        attr_keys = set(self.attributes.keys())
-        count = 0
-        for ov in info.overloads:
-            ov_count = 0
-            for p in ov.layout.input_params:
-                if p.name in attr_keys and p.name != "self":
-                    ov_count += 1
-            count = max(count, ov_count)
-        return count
-
-    def _try_match_inputs(self, input_shapes, skip_flags, info) -> bool:
-        """按该对位结果试匹配：命中则查必选属性并返回 True。"""
-        nested_flags = self._classify_input_types(input_shapes)
-        matched, _, oidx = info.match_overload(len(input_shapes), nested_flags, skip_flags)
-        if matched:
-            self._check_required_attrs(info, oidx)
-        return matched
-
-    def _align_shapes_to_overload(self, input_params, out_indices):
-        """按给定重载的张量参数表对位 top-level shapes。
-
-        A top-level None is an omitted optional Tensor, except for a
-        TensorList parameter where it represents an omitted list while
-        still occupying that parameter's position.
-        """
-        input_shapes = []
-        skip_flags = []
-        tensor_pos = 0
-        for i, shape in enumerate(self.tensor_view_shapes):
-            if i in out_indices:
-                continue
-            param = input_params[tensor_pos] if tensor_pos < len(input_params) else None
-            if shape is None and (param is None or not param.is_tensor_list):
-                continue
-            input_shapes.append(shape)
-            skip_flags.append(shape is None)
-            tensor_pos += 1
-        return input_shapes, skip_flags
-
-    def _missing_required_tensor_slots(self, info, out_indices):
-        """Identify explicit None slots in the shared required Tensor prefix."""
-        input_shapes = (shape for i, shape in enumerate(self.tensor_view_shapes) if i not in out_indices)
-        attrs = self.attributes or {}
-        missing = []
-        for shape, *params in zip(input_shapes, *(ov.layout.input_params for ov in info.overloads)):
-            name = params[0].name
-            if any(
-                p.name != name
-                or p.is_optional
-                or p.is_var_positional
-                or not p.is_tensor
-                or p.is_tensor_list
-                or p.is_scalar
-                or p.name in attrs
-                for p in params
-            ):
-                break
-            if shape is None:
-                missing.append(name)
-        return missing
-
-    def _check_overload_match(self, info):
-        """输入张量声明与重载对账：逐重载匹配，任一命中即通过并查必选属性；
-        全失配按三档报错（类型/嵌套不对、超数量上限、低于必选下限）。
-
-        四步：① inplace 方法原样对位 ② 普通函数逐重载对位（输出位剔除、
-        None 槽按该重载布局判"省略可选 vs TensorList 占位"）③ attributes
-        标量顶替张量位后合并数量再试 ④ 失配报错（口径取首个重载对位结果）。
-        """
-        out_indices = set(self.output_tensor_indexes or ())
-        is_inplace = self._is_inplace_tensor_method(self.api_name)
-        # ① inplace Tensor 方法：shapes 原样即输入位（self 在第 0 槽）
-        if is_inplace:
-            input_shapes = list(self.tensor_view_shapes)
-            skip_flags = [shape is None for shape in input_shapes]
-            if self._try_match_inputs(input_shapes, skip_flags, info):
-                return
-            input_count = len(input_shapes)
-        else:
-            # ② 逐重载对位：输出位剔除、None 槽按该重载的 Tensor 位置对齐
-            first_aligned = None
-            for ov in info.overloads:
-                input_shapes, skip_flags = self._align_shapes_to_overload(ov.layout.input_params, out_indices)
-                if first_aligned is None:
-                    first_aligned = input_shapes  # 全部失配时按首个重载对位结果报错
-                if self._try_match_inputs(input_shapes, skip_flags, info):
-                    return
-            input_shapes = first_aligned
-            input_count = len(input_shapes)
-        nested_flags = self._classify_input_types(input_shapes)
-
-        # ③ attributes 标量顶替张量位：合并数量再试一次
-        scalar_attr_count = self._count_scalar_attrs_for_tensor_params(info)
-        if scalar_attr_count > 0:
-            effective_count = input_count + scalar_attr_count
-            matched, _, oidx = info.match_overload(effective_count, None, None)
-            if matched:
-                self._check_required_attrs(info, oidx)
-                return
-
-        # ④ 全失配：三档报错
-        required_min = self._required_input_tensor_count(info)
-        required_min -= scalar_attr_count
-        count_matched = info.match_overload(input_count, None, None)
-        if count_matched[0]:
-            # 数量对得上某重载，但 Tensor/TensorList 嵌套不符
-            self.is_valid = False
-            self.fail_reason = "PARAM_TYPE_MISMATCH"
-            logging.error(
-                f"API [{self.api_name}] input tensor count matches an overload, "
-                f"but type (Tensor/TensorList) does not. "
-                f"nested={nested_flags}. "
-                f"(source: {info.source})"
-            )
-        elif input_count > self._max_input_tensors(info):
-            # 任何重载都容不下这个数量（VAR_POSITIONAL 重载在前序循环恒匹配，
-            # 到不了这里）：按跨重载最大输入数报超界
-            self.is_valid = False
-            self.fail_reason = "INPUT_COUNT_EXCEEDED"
-            logging.error(
-                f"API [{self.api_name}] has at most {self._max_input_tensors(info)} input tensor "
-                f"parameters (excluding out), but testcase configured {input_count} "
-                f"input tensor(s) (excluding {len(out_indices)} output tensor(s)). "
-                f"(source: {info.source})"
-            )
-        else:
-            # 数量低于必选下限（含 scalar 补偿后的折算）
-            self.is_valid = False
-            self.fail_reason = "TENSOR_COUNT_MISMATCH"
-            missing = self._missing_required_tensor_slots(info, () if is_inplace else out_indices)
-            if missing:
-                self.fail_reason += f": required input Tensor(s) {', '.join(missing)} set to None"
-            logging.error(
-                f"{self.fail_reason}. API [{self.api_name}] requires at least {required_min} input tensor "
-                f"parameters (excluding out), but testcase configured {input_count}. "
-                f"(source: {info.source})"
-            )
-
-    def _check_required_attrs(self, info, oidx):
-        """Fail if matched overload has required non-tensor params missing from attributes.
-
-        If the matched overload has missing attrs but another overload also matches
-        the tensor count without missing attrs, skip the check (build_args will try all).
-        """
-        ov = info.overloads[oidx]
-        attrs = set(self.attributes.keys()) if self.attributes else set()
-        missing = [
-            p.name
-            for p in ov.params
-            if not p.is_tensor_like
-            and not p.is_keyword_only
-            and p.name != "out"
-            and not p.is_optional
-            and p.name not in attrs
-            and p.name not in RUNTIME_INJECTED_PARAMS
-        ]
-        if not missing:
-            return
-
-        out_indices = set(self.output_tensor_indexes or ())
-        top_count = len(self.tensor_view_shapes or ())
-        input_count = (
-            top_count
-            if self._is_inplace_tensor_method(self.api_name)
-            else sum(1 for i in range(top_count) if i not in out_indices)
-        )
-
-        for alt_oidx, alt_ov in enumerate(info.overloads):
-            if alt_oidx == oidx:
-                continue
-            alt_tensors = [p for p in alt_ov.params if p.is_tensor_like and p.name != "out"]
-            alt_req = sum(1 for p in alt_tensors if not p.is_optional)
-            alt_total = len(alt_tensors)
-            if not (alt_req <= input_count <= alt_total):
-                continue
-            alt_missing = [
-                p.name
-                for p in alt_ov.params
-                if not p.is_tensor_like
-                and not p.is_keyword_only
-                and p.name != "out"
-                and not p.is_optional
-                and p.name not in attrs
-                and p.name not in RUNTIME_INJECTED_PARAMS
-            ]
-            if not alt_missing:
-                return
-
-        self.is_valid = False
-        self.fail_reason = "MISSING_REQUIRED_ATTR"
-        logging.error(
-            f"[{self.testcase_name}] API [{self.api_name}] overload[{oidx}] requires "
-            f"non-tensor attribute(s) {missing} but attributes only have "
-            f"{sorted(attrs)}. (source: {info.source})"
-        )
 
     def _check_output_slots(self):
         """Validate output_tensor_indexes against API's out parameter definition.

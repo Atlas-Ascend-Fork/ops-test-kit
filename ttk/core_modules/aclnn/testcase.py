@@ -1278,23 +1278,18 @@ class TestcaseAclnn(ApiTestcaseBase):
             return
 
     def _check_params_count(self):
-        """Validate total parameter count (tensor + scalar + attribute) matches API definition."""
+        """缺失的指针属性可传 NULL，按值传递的 C 参数必须有实参。"""
         if not self.is_valid:
             return
         op_api_info = OpApiInfoKeeper().info_of(self.api_name)
-        tensor_count = len(self.tensor_view_shapes or ())
-        scalar_count = len(self.scalar_dtypes or ())
+        # Tensor 和 Scalar 的数量已分别校验。按值参数不能把 None 隐式转成 False。
         attrs = self.pure_attrs
-        attr_count = len(attrs.keys())
-        case_param_count = tensor_count + scalar_count + attr_count
-        if case_param_count != len(op_api_info.params.keys()):
+        missing = [
+            name
+            for name in op_api_info.others
+            if attrs.get(name) is None and not op_api_info.params[name]["type"].endswith("*")
+        ]
+        if missing:
             self.is_valid = False
             self.fail_reason = "PARAM_COUNT_MISMATCH"
-            logging.error(
-                f"OpApi [{self.api_name}] L2 interface has "
-                f"{len(op_api_info.params.keys())} parameters: "
-                f"{op_api_info.params.keys()}. "
-                f"But testcase configured {case_param_count}: "
-                f"Tensor: {tensor_count}, Scalar: {scalar_count}, "
-                f"Attribute: {attr_count}"
-            )
+            logging.error(f"OpApi [{self.api_name}] requires values for non-pointer parameter(s): {missing}")

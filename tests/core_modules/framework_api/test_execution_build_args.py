@@ -419,7 +419,7 @@ class TestBuildPositionalArgs:
         assert oidx == 1
         assert args == ["T_IN", 3.0]
 
-    def test_raises_when_overload_not_matched(self):
+    def test_omitted_tensor_is_padded_but_excess_still_raises(self):
         _register(
             "torch.raise_test",
             [
@@ -428,8 +428,11 @@ class TestBuildPositionalArgs:
                 ParamInfo(name="index", type="Tensor"),
             ],
         )
+        args, kwargs, _ = _build_positional_args("torch.raise_test", ["T1"], {}, ())
+        assert args == ["T1", 0, None]
+        assert kwargs == {}
         with pytest.raises(ValueError, match="Cannot match overload"):
-            _build_positional_args("torch.raise_test", ["T1"], {}, ())
+            _build_positional_args("torch.raise_test", ["T1", "T2", "T3"], {}, ())
 
     def test_none_slot_excluded_from_count(self):
         """None 槽（省略的可选张量占位）不计入输入张量数——对齐 get_param_plan

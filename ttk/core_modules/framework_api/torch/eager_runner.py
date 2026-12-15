@@ -90,7 +90,12 @@ def run_torch_eager_rounds(
 def call(resolved, args, kwargs, is_tensor_method):
     """单次调用：Tensor 方法经 args[0] 分发（resolved 为方法名字符串）。"""
     if is_tensor_method:
-        return getattr(args[0], resolved)(*args[1:], **kwargs) if args[0] is not None else None
+        if not args or args[0] is None:
+            import torch
+
+            # 缺少 self 时无法绑定实例，交给 PyTorch 的方法描述符校验。
+            return getattr(torch.Tensor, resolved)(*args, **kwargs)
+        return getattr(args[0], resolved)(*args[1:], **kwargs)
     return resolved(*args, **kwargs)
 
 

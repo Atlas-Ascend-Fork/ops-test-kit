@@ -269,7 +269,7 @@ class TestCheckTensorConfiguration:
         assert not case.is_valid
         assert case.fail_reason == "INPUT_COUNT_EXCEEDED"
 
-    def test_tensor_count_too_few_required_invalidates(self, make_testcase):
+    def test_omitted_required_tensor_keeps_its_slot_before_out(self, make_testcase):
         self._register_api(
             "torch.test_req",
             [
@@ -280,18 +280,20 @@ class TestCheckTensorConfiguration:
         )
         case = make_testcase(api_name="torch.test_req", tensor_view_shapes=((2, 3),), tensor_dtypes=("float32",))
         case.validate()
-        assert not case.is_valid
-        assert case.fail_reason == "TENSOR_COUNT_MISMATCH"
+        assert case.is_valid, case.fail_reason
+        args, kwargs, _ = case.get_param_plan().build_args(["X"])
+        assert args == ["X", None, None]  # input、缺失的 other、可选 out
+        assert kwargs == {}
 
     @pytest.mark.parametrize(
-        ("shapes", "missing"),
+        "tensors",
         [
-            ((None, (2, 3), (2, 3)), "q"),
-            (((2, 3), None, (2, 3)), "k"),
-            ((None, None, (2, 3)), "q, k"),
+            pytest.param([None, "K", "W"], id="missing-q"),
+            pytest.param(["Q", None, "W"], id="missing-k"),
+            pytest.param([None, None, "W"], id="missing-q-k"),
         ],
     )
-    def test_explicit_none_in_required_tensor_slots_reports_names(self, make_testcase, shapes, missing):
+    def test_explicit_none_preserves_following_tensor_positions(self, make_testcase, tensors):
         self._register_api(
             "torch.test_required_none",
             [
@@ -303,12 +305,14 @@ class TestCheckTensorConfiguration:
         )
         case = make_testcase(
             api_name="torch.test_required_none",
-            tensor_view_shapes=shapes,
-            tensor_dtypes=tuple(None if shape is None else "float32" for shape in shapes),
+            tensor_view_shapes=tuple(None if t is None else (2, 3) for t in tensors),
+            tensor_dtypes=tuple(None if t is None else "float32" for t in tensors),
         )
         case.validate()
-        assert not case.is_valid
-        assert case.fail_reason == f"TENSOR_COUNT_MISMATCH: required input Tensor(s) {missing} set to None"
+        assert case.is_valid, case.fail_reason
+        args, kwargs, _ = case.get_param_plan().build_args(tensors)
+        assert args == [*tensors, None]  # 最后一位是可选 metadata
+        assert kwargs == {}
 
     def test_optional_out_omitted_and_provided_valid(self, make_testcase):
         self._register_api(
@@ -610,21 +614,25 @@ class TestCheckTensorConfiguration:
         case.validate()
         assert case.is_valid
 
-    def test_live_torch_add_count_valid_and_invalid(self, make_testcase):
-        try:
-            import torch  # noqa: F401
-        except ImportError:
-            pytest.skip("torch not available")
+    def test_live_torch_add_validates_missing_other(self, make_testcase):
+        torch = pytest.importorskip("torch")
+        x = torch.ones(2, 3)
         case = make_testcase(
             api_name="torch.add", tensor_view_shapes=((2, 3), (2, 3)), tensor_dtypes=("float32", "float32")
         )
         case.validate()
-        assert case.is_valid
+        assert case.is_valid, case.fail_reason
+        args, kwargs, _ = case.get_param_plan().build_args([x, x])
+        assert torch.equal(torch.add(*args, **kwargs), 2 * x)
 
-        case_bad = make_testcase(api_name="torch.add", tensor_view_shapes=((2, 3),), tensor_dtypes=("float32",))
-        case_bad.validate()
-        assert not case_bad.is_valid
-        assert case_bad.fail_reason == "TENSOR_COUNT_MISMATCH"
+        missing = make_testcase(api_name="torch.add", tensor_view_shapes=((2, 3),), tensor_dtypes=("float32",))
+        missing.validate()
+        assert missing.is_valid, missing.fail_reason
+        args, kwargs, _ = missing.get_param_plan().build_args([x])
+        assert args[0] is x
+        assert args[1] is None
+        with pytest.raises(TypeError, match="other|NoneType"):
+            torch.add(*args, **kwargs)
 
 
 class TestCheckMultiOverload:
@@ -638,7 +646,7 @@ class TestCheckMultiOverload:
         FrameworkApiInfoKeeper().clear_cache()
         _MANUAL_OVERRIDES.clear()
 
-    def test_required_none_with_different_overload_names_keeps_count_diagnostic(self, make_testcase):
+    def test_required_none_with_different_overload_names_keeps_slot(self, make_testcase):
         FrameworkApiInfoKeeper().register(
             "torch.test_ambiguous_none",
             [
@@ -653,8 +661,10 @@ class TestCheckMultiOverload:
             tensor_dtypes=("float32", None),
         )
         case.validate()
-        assert not case.is_valid
-        assert case.fail_reason == "TENSOR_COUNT_MISMATCH"
+        assert case.is_valid, case.fail_reason
+        args, kwargs, _ = case.get_param_plan().build_args(["X", None])
+        assert args == ["X", None]
+        assert kwargs == {}
 
     def test_multi_overload_match_matrix(self, make_testcase):
         two_overloads = [
@@ -867,7 +877,7 @@ class TestInplaceTensorMethod:
         case.validate()
         assert case.pure_output_indexes == []
 
-    def test_inplace_required_none_reports_parameter_after_self(self, make_testcase):
+    def test_inplace_missing_index_keeps_self_and_src_positions(self, make_testcase):
         api_name = "torch.Tensor.fake_scatter_"
         FrameworkApiInfoKeeper().register(
             api_name,
@@ -880,9 +890,11 @@ class TestInplaceTensorMethod:
             tensor_dtypes=("float32", None),
         )
         case.validate()
+        assert case.is_valid, case.fail_reason
         assert case.output_tensor_indexes == (0,)
-        assert not case.is_valid
-        assert case.fail_reason == "TENSOR_COUNT_MISMATCH: required input Tensor(s) index set to None"
+        args, kwargs, _ = case.get_param_plan().build_args(["SELF", None])
+        assert args == ["SELF", None, None]
+        assert kwargs == {}
 
     def test_non_inplace_not_auto_filled(self, make_testcase):
         FrameworkApiInfoKeeper().register(
@@ -1126,8 +1138,7 @@ class TestRuntimeInjectedParamsExemption:
         case.validate()
         assert case.is_valid, f"注入位误报: {case.fail_reason}"
 
-    def test_non_injected_required_param_still_enforced(self, make_testcase):
-        """豁免不外溢：非注入位的必选参数缺失仍报 MISSING_REQUIRED_ATTR。"""
+    def test_missing_non_injected_required_param_passes_validation(self, make_testcase):
         FrameworkApiInfoKeeper().register(
             "torch.test_hccl_strict",
             [
@@ -1144,5 +1155,4 @@ class TestRuntimeInjectedParamsExemption:
             tensor_dtypes=("float32", "float32"),
         )
         case.validate()
-        assert not case.is_valid
-        assert case.fail_reason == "MISSING_REQUIRED_ATTR"
+        assert case.is_valid, case.fail_reason

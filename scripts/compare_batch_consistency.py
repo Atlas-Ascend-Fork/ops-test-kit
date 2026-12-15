@@ -163,20 +163,24 @@ def byte_width(dtype: str) -> int:
     return width
 
 
-def find_output_dump(dump_dir: Path, dump_names: Sequence[str], output_index: int = 0) -> Optional[Path]:
+def find_output_dump(
+    dump_dir: Path, dump_names: Sequence[str], output_index: int = 0, *, include_unsegmented: bool = False
+) -> Optional[Path]:
     """Locate an output .bin dump across flat and per-testcase subdirectory layouts.
 
-    Supports the legacy flat ``{name}_output_{i}.bin`` layout and the eager-dump
-    ``{name}/output_*_{i}_*.bin`` layout (e.g. ``output_eager_0_int32.bin``).
-    Reject ambiguous nested matches instead of choosing an arbitrary output.
+    Look for legacy flat files and segmented files such as ``output_eager_0_int32.bin``.
+    A profile can opt in to unsegmented files such as ``output_0_int32.bin``.
     """
+    patterns = [f"output_*_{output_index}_*.bin"]
+    if include_unsegmented:
+        patterns.append(f"output_{output_index}_*.bin")
     for name in dump_names:
         flat_path = dump_dir / f"{name}_output_{output_index}.bin"
         if flat_path.is_file():
             return flat_path
         case_dir = dump_dir / name
         if case_dir.is_dir():
-            candidates = sorted(path for path in case_dir.glob(f"output_*_{output_index}_*.bin") if path.is_file())
+            candidates = sorted({path for pattern in patterns for path in case_dir.glob(pattern) if path.is_file()})
             if len(candidates) > 1:
                 paths = ", ".join(str(path) for path in candidates)
                 raise ValueError(f"{name}: ambiguous output dump for output {output_index}; found {paths}")
@@ -485,7 +489,14 @@ class BatchProfile:
         return b"".join(chunks), shape
 
     @staticmethod
-    def _read_output(row: Dict[str, str], dump_dir: Path, shape: Sequence[int], dtype: str) -> bytes:
+    def _read_output(
+        row: Dict[str, str],
+        dump_dir: Path,
+        shape: Sequence[int],
+        dtype: str,
+        *,
+        include_unsegmented: bool = False,
+    ) -> bytes:
         testcase_name = row["testcase_name"]
         if row.get("precision_status", "").upper() != "PASS":
             raise ValueError(f"{testcase_name}: precision_status is not PASS")
@@ -497,10 +508,11 @@ class BatchProfile:
         # name. Prefer the explicit prefix, then retain E2E/cache compatibility.
         prefix = str(row.get("dump_file_prefix") or "").strip()
         dump_names = (prefix, testcase_name) if prefix and prefix != testcase_name else (testcase_name,)
-        output_path = find_output_dump(dump_dir, dump_names)
+        output_path = find_output_dump(dump_dir, dump_names, include_unsegmented=include_unsegmented)
         if output_path is None:
             flat_paths = ", ".join(str(dump_dir / f"{name}_output_0.bin") for name in dump_names)
-            nested_paths = ", ".join(str(dump_dir / name / "output_*_0_*.bin") for name in dump_names)
+            patterns = ("output_*_0_*.bin", "output_0_*.bin") if include_unsegmented else ("output_*_0_*.bin",)
+            nested_paths = ", ".join(str(dump_dir / name / pattern) for name in dump_names for pattern in patterns)
             expected_paths = f"{flat_paths}, or {nested_paths}"
             raise ValueError(f"{testcase_name}: missing output dump; expected {expected_paths}")
         output_bytes = output_path.read_bytes()
@@ -777,6 +789,20 @@ class QuantSparseIndexerProfile(IndexerProfile):
             raise ValueError(f"{testcase_name}: QSLI packed PA key requires width 544")
         # Each record contains the key and scales for eight tokens of one KV head.
         return int(groups_per_page) * 8, 1
+
+    def _context(self, row, relation, geometry):
+        context = super()._context(row, relation, geometry)
+        # A case-wide bound can differ across cases with the same selected Q rows.
+        context["attributes"].pop("max_seqlen_q", None)
+        if geometry["layout_q"] == "BSND":
+            # The compared BSND rows already exclude padding beyond seqused_q.
+            context.pop("q_storage_lengths")
+        return context
+
+    def _read_output(self, row, dump_dir, shape, dtype):
+        return super()._read_output(
+            row, dump_dir, shape, dtype, include_unsegmented=row.get("api_name") == "aclnnQuantSparseLightningIndexer"
+        )
 
 
 class CompressorProfile(BatchProfile):

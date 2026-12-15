@@ -36,6 +36,27 @@ __all__ = [
 # 不再作为本模块公开面承诺
 
 
+def input_slot_indexes(api_name, slots, output_indexes):
+    """匹配时只省略尾部空项，中间的 None 保留原位置。"""
+    from ttk.core_modules.common.backend import is_inplace_tensor_method
+
+    outputs = set() if is_inplace_tensor_method(api_name) else set(output_indexes or ())
+    indexes = [i for i in range(len(slots)) if i not in outputs]
+    while indexes and slots[indexes[-1]] is None:
+        indexes.pop()
+    return indexes
+
+
+def match_input_slots(info, slots, output_indexes, attributes, distribution):
+    if info is None:
+        return None, -1
+    indexes = input_slot_indexes(info.api_name, slots, output_indexes)
+    flags = None
+    if distribution:
+        flags = [None if slots[i] is None else bool(distribution[i]) for i in indexes]
+    return match_overload(info.api_name, len(indexes), attributes, flags, info)
+
+
 class ParamPlan:
     """Cached parameter assembly plan — resolved once, reused by profiling/golden/input.
 
@@ -123,6 +144,8 @@ class ParamPlan:
                 # param as tensor. Values are passed raw — param.type
                 # is "Tensor" and coercion would fail.
                 kwargs[param.name] = attrs[param.name]
+            elif not param.is_optional:
+                kwargs[param.name] = None
         elif param.name in attrs:
             kwargs[param.name] = _coerce_value(attrs[param.name], param.type)
         elif param.default is not None:
@@ -159,13 +182,9 @@ class ParamPlan:
             arg_index = len(args)
             args.append(val)
             record_binding(param.name, top_index, "args", arg_index)
-        elif param.is_optional:
-            args.append(None)
         else:
-            raise ValueError(
-                f"{self.api_name}: not enough tensors for param '{param.name}' "
-                f"(queue empty, {len(args)} args built so far)"
-            )
+            # 缺失的张量按原位置传给算子，由算子校验必选性。
+            args.append(None)
 
     def _build_args(self, nested_tensors):
         """Build call arguments and record where each tensor parameter lands."""
@@ -222,19 +241,11 @@ def build_positional_args(
     Returns:
         (args_list, kwargs_dict, matched_overload_index) or raises ValueError
     """
-    out_set = set(output_tensor_indexes or ())
-    # 对齐 get_param_plan 口径（testcase.py 剔声明 None 槽）：None 槽是省略的
-    # 可选张量占位，不计入输入张量数——否则 golden_api 路径的重载匹配会因
-    # 计数偏大而错配或失败，与主路径选出不同重载
-    input_tensor_count = sum(1 for i, t in enumerate(nested_tensors) if i not in out_set and t is not None)
-    overload_params, oidx = match_overload(
-        api_name,
-        input_tensor_count=input_tensor_count,
-        attributes=attributes,
-        tensor_distribution=tensor_distribution,
-        api_info=api_info,
+    overload_params, oidx = match_input_slots(
+        api_info, nested_tensors, output_tensor_indexes, attributes, tensor_distribution
     )
     if overload_params is None:
+        input_tensor_count = len(input_slot_indexes(api_name, nested_tensors, output_tensor_indexes))
         raise ValueError(f"Cannot match overload for {api_name} with {input_tensor_count} input tensors")
 
     plan = ParamPlan(api_name, overload_params, oidx, output_tensor_indexes, attributes)
