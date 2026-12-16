@@ -80,9 +80,9 @@ def _transform_single_to_ori(context, arr, nested_ori, group_idx, sub_idx):
 
     if not _need_transform(ori_format, format_, ori_shape, shape_):
         if sub_idx is not None:
-            nested_ori[group_idx][sub_idx][:] = arr
+            nested_ori[group_idx][sub_idx][...] = arr
         else:
-            nested_ori[group_idx][:] = arr
+            nested_ori[group_idx][...] = arr
         return
 
     if not format_transformation.is_transformable(format_, ori_format):
@@ -92,9 +92,9 @@ def _transform_single_to_ori(context, arr, nested_ori, group_idx, sub_idx):
         arr, format_, ori_format, ori_shape, groups=context.attributes.get("groups")
     )
     if sub_idx is not None:
-        nested_ori[group_idx][sub_idx][:] = transformed
+        nested_ori[group_idx][sub_idx][...] = transformed
     else:
-        nested_ori[group_idx][:] = transformed
+        nested_ori[group_idx][...] = transformed
 
 
 def _override_inputs_from_attributes(context: TestcaseKernel):
