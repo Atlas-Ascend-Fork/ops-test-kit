@@ -88,7 +88,17 @@ class TestAclgraphOnlineCompileSource:
 
         monkeypatch.setattr(torch, "compile", fake_compile)
 
-        graph_runner._compile_model_aclgraph(object(), "npugraph_ex", 0, False, online_compile=False)
+        graph_runner._compile_model_aclgraph(
+            object(),
+            "npugraph_ex",
+            0,
+            graph_runner._AclGraphCompileOptions(online_compile=False),
+        )
         assert captured["options"]["static_kernel_compile"] is False
-        graph_runner._compile_model_aclgraph(object(), "npugraph_ex", 0, False, online_compile=True)
+        graph_runner._compile_model_aclgraph(
+            object(),
+            "npugraph_ex",
+            0,
+            graph_runner._AclGraphCompileOptions(online_compile=True),
+        )
         assert captured["options"]["static_kernel_compile"] is True

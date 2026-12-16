@@ -18,6 +18,7 @@ Wraps API in GraphNetwork + torch.compile for GE graph mode testing.
 import functools
 import inspect
 import logging
+import math
 import os
 import shlex
 import subprocess
@@ -31,6 +32,7 @@ from ttk.core_modules.common.plugin import SpecResolver
 from ttk.core_modules.common.testcase.batch import resolve_deterministic_level
 from ttk.switches import get_global_storage
 
+from ....utilities import FORMAT_CODES
 from ...common.invoke import Invoke
 from ...common.profiler import ProfilerConfig, get_profiler
 from ..utils import (
@@ -176,15 +178,23 @@ def _compile_model(model, backend, dynamic, fullgraph):
     return compiled
 
 
-def _compile_model_aclgraph(model, backend, fullgraph, super_kernel=False, online_compile=True):
-    """以 aclgraph 模式编译模型"""
-    options = _ACLGRAPH_SUPER_KERNEL_OPTIONS if super_kernel else {"static_kernel_compile": online_compile}
+def _compile_model_aclgraph(model, backend, fullgraph, options):
+    """以 aclgraph 模式编译模型
+
+    clone_input=False lets ACLGraph replay use the original input tensors
+    instead of copy_ into a cloned buffer; required for internal-format (NZ)
+    inputs, which cannot be copied with copy_.
+    """
+    if options.super_kernel:
+        compile_options = dict(_ACLGRAPH_SUPER_KERNEL_OPTIONS)
+    else:
+        compile_options = _aclgraph_compile_options(options.online_compile, options.clone_input)
     compiled = torch.compile(
         model,
         fullgraph=fullgraph,
         backend=backend,
         dynamic=False,
-        options=options,
+        options=compile_options,
     )
     return compiled
 
@@ -444,6 +454,155 @@ def _snapshot_inplace_backups(args, backend, inplace_input_indexes):
     return backups
 
 
+def _iter_tensors(obj, path="args"):
+    """Yield (path, tensor) over tensors nested in args / kwargs containers."""
+    if isinstance(obj, torch.Tensor):
+        yield path, obj
+    elif isinstance(obj, (list, tuple)):
+        for idx, item in enumerate(obj):
+            yield from _iter_tensors(item, f"{path}[{idx}]")
+    elif isinstance(obj, dict):
+        for key, item in obj.items():
+            yield from _iter_tensors(item, f"{path}[{key!r}]")
+
+
+def _contiguous_strides(shape):
+    strides = [1] * len(shape)
+    for idx in range(len(shape) - 2, -1, -1):
+        strides[idx] = strides[idx + 1] * shape[idx + 1]
+    return tuple(strides)
+
+
+def _infer_dense_perm(sizes, strides):
+    """Infer the axes permutation of a dense strided view.
+
+    Returns ``(base_shape, perm)`` such that ``view == base.permute(*perm)``,
+    or ``None`` for views with holes / broadcast / zero-size strides.
+    """
+    sizes = tuple(sizes)
+    strides = tuple(strides)
+    if not sizes or any(stride <= 0 for stride in strides):
+        return None
+    order = sorted(range(len(sizes)), key=lambda dim: strides[dim])
+    expected = 1
+    for dim in order:
+        if sizes[dim] > 1:
+            if strides[dim] != expected:
+                return None
+            expected *= sizes[dim]
+    if expected != math.prod(sizes):
+        return None
+    base_axes = list(reversed(order))
+    base_shape = tuple(sizes[dim] for dim in base_axes)
+    perm = tuple(base_axes.index(dim) for dim in range(len(sizes)))
+    if tuple(base_shape[perm[dim]] for dim in range(len(sizes))) != sizes:
+        return None
+    base_strides = _contiguous_strides(base_shape)
+    if tuple(base_strides[perm[dim]] for dim in range(len(sizes))) != strides:
+        return None
+    return base_shape, perm
+
+
+def _default_get_npu_format(tensor):
+    import torch_npu
+
+    return torch_npu.get_npu_format(tensor)
+
+
+def _default_is_npu(tensor):
+    return tensor.device.type == torch._C._get_privateuse1_backend_name()
+
+
+def _nz_view_base(tensor, get_npu_format, is_npu):
+    """Return (contiguous NZ base, perm) for a dense non-contiguous NZ view."""
+    if not is_npu(tensor) or tensor.is_contiguous():
+        return None
+    if get_npu_format(tensor) != FORMAT_CODES["FRACTAL_NZ"]:
+        return None
+    info = _infer_dense_perm(tuple(tensor.shape), tuple(tensor.stride()))
+    if info is None:
+        return None
+    base_shape, perm = info
+    base = torch.as_strided(tensor, base_shape, _contiguous_strides(base_shape), tensor.storage_offset())
+    if base.storage_offset() != 0:
+        base = base.clone()
+    return base, perm
+
+
+class _NzViewRebuildModel(torch.nn.Module):
+    """Feed contiguous NZ bases to the graph and rebuild declared views inside."""
+
+    def __init__(self, inner, arg_specs, kwarg_specs):
+        super().__init__()
+        self.inner = inner
+        self._arg_specs = arg_specs
+        self._kwarg_specs = kwarg_specs
+
+    def forward(self, *args, **kwargs):
+        new_args = list(args)
+        for idx, perm in self._arg_specs.items():
+            new_args[idx] = new_args[idx].permute(*perm)
+        new_kwargs = dict(kwargs)
+        for key, perm in self._kwarg_specs.items():
+            new_kwargs[key] = new_kwargs[key].permute(*perm)
+        return self.inner(*new_args, **new_kwargs)
+
+
+def _wrap_nz_graph_inputs(bundle, *, mutable_slots=(), get_npu_format=None, is_npu=None):
+    """GE graph: replace non-contiguous NZ inputs with contiguous bases.
+
+    The declared view is rebuilt inside the graph with ``permute`` so that
+    dynamic shapes keep working (``as_strided`` breaks when the shape changes).
+    """
+    get_npu_format = get_npu_format or _default_get_npu_format
+    is_npu = is_npu or _default_is_npu
+    new_args = list(bundle.fwd_args)
+    arg_specs = {}
+    for idx, tensor in enumerate(new_args):
+        if idx in mutable_slots or not isinstance(tensor, torch.Tensor):
+            continue
+        spec = _nz_view_base(tensor, get_npu_format, is_npu)
+        if spec is None:
+            continue
+        new_args[idx], arg_specs[idx] = spec
+    new_kwargs = dict(bundle.fwd_kwargs)
+    kwarg_specs = {}
+    mutable_kwarg_keys = set((bundle.mutable_kwargs or {}).values())
+    for key, tensor in list(new_kwargs.items()):
+        if key in mutable_kwarg_keys or not isinstance(tensor, torch.Tensor):
+            continue
+        spec = _nz_view_base(tensor, get_npu_format, is_npu)
+        if spec is None:
+            continue
+        new_kwargs[key], kwarg_specs[key] = spec
+    if not arg_specs and not kwarg_specs:
+        return bundle
+    logging.info(
+        "GE graph: feeding contiguous NZ bases and rebuilding declared views inside the graph (args=%s, kwargs=%s)",
+        sorted(arg_specs),
+        sorted(kwarg_specs),
+    )
+    model = _NzViewRebuildModel(bundle.model, arg_specs, kwarg_specs)
+    return bundle._replace(model=model, fwd_args=new_args, fwd_kwargs=new_kwargs)
+
+
+def _has_nz_inputs(args, kwargs, *, get_npu_format=None, is_npu=None):
+    """Whether the bound graph inputs contain a FRACTAL_NZ tensor."""
+    get_npu_format = get_npu_format or _default_get_npu_format
+    is_npu = is_npu or _default_is_npu
+    for _, tensor in [*_iter_tensors(args), *_iter_tensors(kwargs, "kwargs")]:
+        if is_npu(tensor) and get_npu_format(tensor) == FORMAT_CODES["FRACTAL_NZ"]:
+            return True
+    return False
+
+
+def _aclgraph_compile_options(online_compile, clone_input):
+    options = {"static_kernel_compile": online_compile}
+    if not clone_input:
+        options["clone_input"] = False
+    return options
+
+
 class _GraphModel(NamedTuple):
     """图模型构建产物（execute_graph 主流程消费）。"""
 
@@ -453,6 +612,23 @@ class _GraphModel(NamedTuple):
     is_custom: bool
     self_mutable: object
     mutable_kwargs: dict
+
+
+class _GraphMode(NamedTuple):
+    """Graph execution mode flags used by _compile_graph_model."""
+
+    dynamic: bool
+    is_aclgraph: bool
+    mode_str: str
+    clone_input: bool = True
+
+
+class _AclGraphCompileOptions(NamedTuple):
+    """ACLGraph compile switches."""
+
+    super_kernel: bool = False
+    online_compile: bool = True
+    clone_input: bool = True
 
 
 def _custom_mutable_kwargs(inplace_input_indexes, is_inplace, args, fwd_kwargs):
@@ -499,12 +675,12 @@ def _build_graph_model(testcase, backend, switches, plan, resolved, args, kwargs
     return _GraphModel(GraphNetwork(api_caller), args, kwargs, False, self_mutable, None)
 
 
-def _compile_graph_model(model, npu_backend, switches, dynamic, is_aclgraph, mode_str, dev_id, testcase):
+def _compile_graph_model(model, npu_backend, switches, mode, dev_id, testcase):
     """SuperKernel / ACLGraph core-limit 包装后编译。"""
     if switches.super_kernel_enabled:
-        logging.info("SuperKernel enabled: mode=%s scope=%s", mode_str, testcase.api_name)
-        model = _SuperKernelScopeModel(model, testcase.api_name, is_aclgraph=is_aclgraph)
-    if is_aclgraph and switches.core_limit:
+        logging.info("SuperKernel enabled: mode=%s scope=%s", mode.mode_str, testcase.api_name)
+        model = _SuperKernelScopeModel(model, testcase.api_name, is_aclgraph=mode.is_aclgraph)
+    if mode.is_aclgraph and switches.core_limit:
         logging.info(
             "ACLGraph core limit enabled: aicore=%s vectorcore=%s",
             switches.core_limit[0] or "physical",
@@ -512,15 +688,18 @@ def _compile_graph_model(model, npu_backend, switches, dynamic, is_aclgraph, mod
         )
         model = _AclGraphCoreLimitModel(model, switches.core_limit, dev_id)
     use_fullgraph = bool(switches.fullgraph)
-    if is_aclgraph:
+    if mode.is_aclgraph:
         return _compile_model_aclgraph(
             model,
             npu_backend,
             use_fullgraph,
-            switches.super_kernel_enabled,
-            not getattr(switches, "e2e_binary", False),
+            _AclGraphCompileOptions(
+                super_kernel=switches.super_kernel_enabled,
+                online_compile=not getattr(switches, "e2e_binary", False),
+                clone_input=mode.clone_input,
+            ),
         )
-    return _compile_model(model, npu_backend, dynamic, use_fullgraph)
+    return _compile_model(model, npu_backend, mode.dynamic, use_fullgraph)
 
 
 def execute_graph(
@@ -590,6 +769,20 @@ def execute_graph(
     backup_slots = tuple(sorted(set(inplace_input_indexes) | set(bundle.mutable_kwargs or ())))
     inplace_backups = _snapshot_inplace_backups(args, backend, backup_slots)
 
+    clone_input = True
+    if is_aclgraph:
+        clone_input = not _has_nz_inputs(args, kwargs)
+        if not clone_input:
+            logging.info(
+                "ACLGraph: NZ input detected, compiling with clone_input=False "
+                "to keep the declared internal-format view"
+            )
+    else:
+        mutable_arg_slots = set(inplace_input_indexes or ())
+        if is_inplace:
+            mutable_arg_slots.add(0)
+        bundle = _wrap_nz_graph_inputs(bundle, mutable_slots=mutable_arg_slots)
+
     try:
         npu_backend = _get_npu_backend_aclgraph() if is_aclgraph else _get_npu_backend()
     except Exception as e:
@@ -598,9 +791,13 @@ def execute_graph(
 
     try:
         with _require_kernel_compile(True):
-            compiled = _compile_graph_model(
-                bundle.model, npu_backend, switches, dynamic, is_aclgraph, mode_str, dev_id, testcase
+            graph_mode = _GraphMode(
+                dynamic=dynamic,
+                is_aclgraph=is_aclgraph,
+                mode_str=mode_str,
+                clone_input=clone_input,
             )
+            compiled = _compile_graph_model(bundle.model, npu_backend, switches, graph_mode, dev_id, testcase)
             result_nps, perf, det_status = _run_compiled(
                 compiled,
                 bundle.fwd_args,

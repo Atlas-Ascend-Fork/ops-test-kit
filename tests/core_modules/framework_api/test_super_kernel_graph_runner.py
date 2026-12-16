@@ -69,17 +69,24 @@ def test_compile_model_aclgraph_passes_super_kernel_options(monkeypatch):
     monkeypatch.setattr(torch, "compile", fake_compile)
 
     m = object()
-    graph_execution._compile_model_aclgraph(m, "npugraph_ex", 1, True)
+    graph_execution._compile_model_aclgraph(
+        m, "npugraph_ex", 1, graph_execution._AclGraphCompileOptions(super_kernel=True)
+    )
     assert captured["kwargs"]["options"] == graph_execution._ACLGRAPH_SUPER_KERNEL_OPTIONS
     assert captured["kwargs"]["options"]["super_kernel_optimize"] is True
     assert captured["kwargs"]["options"]["super_kernel_debug_options"] == {"debug_per_op_max_core_num": 1}
 
-    graph_execution._compile_model_aclgraph(m, "npugraph_ex", 0, False)
+    graph_execution._compile_model_aclgraph(m, "npugraph_ex", 0, graph_execution._AclGraphCompileOptions())
     assert captured["kwargs"]["options"]["static_kernel_compile"] is True
     assert not captured["kwargs"]["options"].get("super_kernel_optimize", False)
     assert not captured["kwargs"]["options"].get("disable_static_kernel_compile_cache", False)
 
-    graph_execution._compile_model_aclgraph(m, "npugraph_ex", 0, online_compile=False)
+    graph_execution._compile_model_aclgraph(
+        m,
+        "npugraph_ex",
+        0,
+        graph_execution._AclGraphCompileOptions(online_compile=False),
+    )
     assert captured["kwargs"]["options"]["static_kernel_compile"] is False
 
 
