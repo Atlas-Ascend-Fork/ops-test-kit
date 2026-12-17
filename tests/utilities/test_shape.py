@@ -12,6 +12,7 @@
 import pytest
 
 from ttk.utilities.shape import (
+    dense_base_axes,
     is_shape,
     promote_scalar_shapes,
     shape_numel,
@@ -71,3 +72,33 @@ def test_promote_scalar_shapes():
     """空 shape () 原样保留，None 原样保留。"""
     assert promote_scalar_shapes(((), (2, 3), None)) == ((), (2, 3), None)
     assert promote_scalar_shapes(None) == ()
+
+
+def test_dense_base_axes_transpose():
+    assert dense_base_axes((8, 128), (1, 8)) == ((1, 0), 1024)
+    assert dense_base_axes((2, 6, 4), (24, 1, 6)) == ((0, 2, 1), 48)
+
+
+def test_dense_base_axes_singleton_stride_tie():
+    """单例 batch 维与外邻轴等 stride。"""
+    assert dense_base_axes((3, 1, 2, 322, 33), (21252, 21252, 10626, 1, 322)) == ((0, 1, 2, 4, 3), 63756)
+
+
+def test_dense_base_axes_consecutive_singleton_stride_tie():
+    assert dense_base_axes((3, 1, 1, 2, 322, 33), (21252, 21252, 21252, 10626, 1, 322)) == (
+        (0, 1, 2, 3, 5, 4),
+        63756,
+    )
+
+
+@pytest.mark.parametrize(
+    ("shape", "strides"),
+    [
+        ((2, 3), (4, 1)),
+        ((2, 3), (0, 1)),
+        ((2, 3), (1,)),
+        ((), ()),
+    ],
+)
+def test_dense_base_axes_rejects_non_dense(shape, strides):
+    assert dense_base_axes(shape, strides) is None

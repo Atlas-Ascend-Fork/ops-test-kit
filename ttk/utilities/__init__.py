@@ -51,6 +51,7 @@ _EXPORTS = {
     "limit_cann_compile_jobs": ".memory",
     "cpu_count": ".proc",
     "deep_flatten": ".container",
+    "dense_base_axes": ".shape",
     "delete_files": ".file_utils",
     "resolve_c0": ".format",
     "dtype_to_name": ".dtypes",

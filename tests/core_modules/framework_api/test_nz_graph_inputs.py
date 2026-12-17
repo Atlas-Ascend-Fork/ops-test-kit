@@ -44,6 +44,21 @@ def test_infer_dense_perm_2d_3d_4d():
     )
 
 
+def test_infer_dense_perm_singleton_batch_stride_tie():
+    """A size-1 batch axis ties strides with its outer neighbour."""
+    assert _infer_dense_perm((3, 1, 2, 322, 33), (21252, 21252, 10626, 1, 322)) == (
+        (3, 1, 2, 33, 322),
+        (0, 1, 2, 4, 3),
+    )
+
+
+def test_infer_dense_perm_consecutive_singleton_stride_tie():
+    assert _infer_dense_perm((3, 1, 1, 2, 322, 33), (21252, 21252, 21252, 10626, 1, 322)) == (
+        (3, 1, 1, 2, 33, 322),
+        (0, 1, 2, 3, 5, 4),
+    )
+
+
 def test_infer_dense_perm_rejects_views_with_holes():
     assert _infer_dense_perm((2, 3), (4, 1)) is None
 
@@ -74,6 +89,26 @@ def test_wrap_nz_graph_inputs_feeds_base_and_rebuilds_view():
     shape, stride, contiguous, value = inner.seen
     assert shape == (6, 4)
     assert stride == (1, 6)
+    assert contiguous is False
+    torch.testing.assert_close(value, view)
+
+
+def test_wrap_nz_graph_inputs_singleton_batch_view():
+    base = torch.arange(3 * 1 * 2 * 33 * 322, dtype=torch.float32).reshape(3, 1, 2, 33, 322).to(torch.bfloat16)
+    view = base.transpose(-1, -2)
+    x1 = torch.zeros(2, 6, dtype=torch.bfloat16)
+    inner = _Recorder()
+    bundle = _GraphModel(inner, [x1, view], {}, False, None, None)
+
+    wrapped = _wrap_nz_graph_inputs(bundle, get_npu_format=_fmt_nz, is_npu=_is_npu)
+
+    assert wrapped is not bundle
+    assert tuple(wrapped.fwd_args[1].shape) == (3, 1, 2, 33, 322)
+    assert wrapped.fwd_args[1].is_contiguous()
+    wrapped.model(*wrapped.fwd_args)
+    shape, stride, contiguous, value = inner.seen
+    assert shape == (3, 1, 2, 322, 33)
+    assert stride == (21252, 21252, 10626, 1, 322)
     assert contiguous is False
     torch.testing.assert_close(value, view)
 

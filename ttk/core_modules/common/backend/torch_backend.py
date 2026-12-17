@@ -26,7 +26,7 @@ import gc
 import numpy as np
 import torch
 
-from ....utilities import get, numpy_to_torch_tensor, torch_to_numpy_tensor
+from ....utilities import dense_base_axes, get, numpy_to_torch_tensor, torch_to_numpy_tensor
 from .base import Backend
 
 
@@ -41,19 +41,15 @@ def _resolve_base_shape(shape, strides, offset, storage_numel):
     仅当视图按 stride 链完全稠密地铺满整个 storage（无空洞、无广播、offset=0）
     时才能唯一还原基底形状；其余情况返回 None，调用方保持 1 维基底的原行为。
     """
-    if not shape or storage_numel <= 0 or len(shape) != len(strides):
+    if not shape or storage_numel <= 0:
         return None
-    if any(s <= 0 for s in strides):
+    resolved = dense_base_axes(shape, strides)
+    if resolved is None:
         return None
-    order = sorted(range(len(shape)), key=lambda d: strides[d])
-    expected = 1
-    for d in order:
-        if shape[d] > 1 and strides[d] != expected:
-            return None
-        expected *= max(shape[d], 1)
-    if expected != storage_numel or offset != 0:
+    axes, covered = resolved
+    if covered != storage_numel or offset != 0:
         return None
-    return tuple(shape[d] for d in reversed(order))
+    return tuple(shape[d] for d in axes)
 
 
 def np_to_torch_inputs(testcase, raw_inputs):

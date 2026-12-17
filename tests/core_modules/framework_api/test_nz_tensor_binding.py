@@ -218,6 +218,28 @@ def test_e8m0_pair_axis_keeps_logical_order(monkeypatch, transposed):
     torch.testing.assert_close(result.view(torch.uint8), raw.contiguous())
 
 
+def test_dense_transpose_with_singleton_batch_stride_tie(monkeypatch):
+    """A size-1 batch axis ties strides; cast the (3,1,2,33,322) base."""
+    base = torch.arange(3 * 1 * 2 * 33 * 322, dtype=torch.float32).reshape(3, 1, 2, 33, 322)
+    tensor = base.transpose(-1, -2)
+    seen = []
+
+    def cast(value, fmt):
+        seen.append((value, fmt))
+        return value.contiguous()
+
+    monkeypatch.setitem(sys.modules, "torch_npu", SimpleNamespace(npu_format_cast=cast))
+    result = apply_format_cast([tensor], ["FRACTAL_NZ"])[0]
+    assert len(seen) == 1
+    received, fmt = seen[0]
+    assert fmt == 29
+    assert received.is_contiguous()
+    assert tuple(received.shape) == (3, 1, 2, 33, 322)
+    assert tuple(result.shape) == tuple(tensor.shape)
+    assert tuple(result.stride()) == tuple(tensor.stride())
+    torch.testing.assert_close(result, tensor)
+
+
 @pytest.mark.parametrize("dtype", [torch.float16, torch.float32, torch.int8, torch.uint8])
 def test_nd_and_contiguous_nz_are_unchanged(monkeypatch, dtype):
     tensor = torch.arange(12).reshape(3, 4).to(dtype)

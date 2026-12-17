@@ -32,7 +32,7 @@ from ttk.core_modules.common.plugin import SpecResolver
 from ttk.core_modules.common.testcase.batch import resolve_deterministic_level
 from ttk.switches import get_global_storage
 
-from ....utilities import FORMAT_CODES
+from ....utilities import FORMAT_CODES, dense_base_axes
 from ...common.invoke import Invoke
 from ...common.profiler import ProfilerConfig, get_profiler
 from ..utils import (
@@ -481,18 +481,12 @@ def _infer_dense_perm(sizes, strides):
     """
     sizes = tuple(sizes)
     strides = tuple(strides)
-    if not sizes or any(stride <= 0 for stride in strides):
+    resolved = dense_base_axes(sizes, strides)
+    if resolved is None:
         return None
-    order = sorted(range(len(sizes)), key=lambda dim: strides[dim])
-    expected = 1
-    for dim in order:
-        if sizes[dim] > 1:
-            if strides[dim] != expected:
-                return None
-            expected *= sizes[dim]
-    if expected != math.prod(sizes):
+    base_axes, covered = resolved
+    if covered != math.prod(sizes):
         return None
-    base_axes = list(reversed(order))
     base_shape = tuple(sizes[dim] for dim in base_axes)
     perm = tuple(base_axes.index(dim) for dim in range(len(sizes)))
     if tuple(base_shape[perm[dim]] for dim in range(len(sizes))) != sizes:

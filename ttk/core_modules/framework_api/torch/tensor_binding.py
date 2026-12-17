@@ -15,15 +15,15 @@ L1 张量构造（np → torch.Tensor，非连续 view 经 as_strided 重建）�
 实现位于 common/backend/torch_backend.np_to_torch_inputs，此处不重复。
 """
 
-from ....utilities import FORMAT_CODES, NZ_FORMATS, dtype_to_name, shape_stride
+from ....utilities import FORMAT_CODES, NZ_FORMATS, dense_base_axes, dtype_to_name, shape_stride
 
 
 def _contiguous_base(tensor):
     """Recover the contiguous base a dense (hole-free) strided view permutes.
 
     稠密视图（按 stride 链完整铺满一段区间，无洞/无广播）与其连续基底只是
-    轴序不同；带洞/广播视图还原不出基底，返回 None。判据与 _clone_full_storage
-    的 _resolve_base_shape 同构，但不要求铺满整个 storage——区间起点即
+    轴序不同；带洞/广播视图还原不出基底，返回 None。轴序与稠密判据由
+    dense_base_axes 统一提供，但不要求铺满整个 storage——区间起点即
     view 的 storage_offset。
 
     Returns (base, sizes, strides, offset): base 覆盖视图访问的连续区间，
@@ -33,20 +33,15 @@ def _contiguous_base(tensor):
 
     sizes = tuple(tensor.shape)
     strides = tuple(tensor.stride())
-    if not sizes or tensor.numel() == 0 or any(s <= 0 for s in strides):
+    if not sizes or tensor.numel() == 0:
         return None
-    # 稠密 ⇔ 按 stride 升序排序后，size>1 的轴构成 row-major stride 链
-    # （size-1 轴透明，任意 stride 不影响访问区间）。
-    order = sorted(range(len(sizes)), key=lambda d: strides[d])
-    expected = 1
-    for d in order:
-        if sizes[d] > 1:
-            if strides[d] != expected:
-                return None
-            expected *= sizes[d]
-    if expected != tensor.numel():
+    resolved = dense_base_axes(sizes, strides)
+    if resolved is None:
         return None
-    base_shape = tuple(sizes[d] for d in reversed(order))
+    axes, covered = resolved
+    if covered != tensor.numel():
+        return None
+    base_shape = tuple(sizes[d] for d in axes)
     # stride 非负 ⇒ 视图访问区间的最小下标即 storage_offset，基底自此连续铺开。
     base = torch.as_strided(tensor, base_shape, shape_stride(base_shape), tensor.storage_offset())
     return base, sizes, strides, 0

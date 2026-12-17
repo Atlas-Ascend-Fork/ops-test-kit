@@ -41,6 +41,36 @@ def shape_stride(shape: Union[list, tuple]):
     return tuple(strides)
 
 
+def dense_base_axes(shape, strides):
+    """Base-axis order of a dense strided view, or None when it has holes.
+
+    Returns ``(base_axes, covered_numel)``: ``base_axes`` is the outer-to-inner
+    axis order of the contiguous base the view permutes; ``covered_numel`` is
+    the product of the axes larger than one, i.e. the contiguous block the view
+    visits.
+
+    Equal strides only occur between a size-1 axis and its outer neighbour.
+    Sorting inner-to-outer by ``(stride, size != 1, -axis)`` puts a unit axis
+    before that neighbour and orders consecutive unit axes by descending index;
+    reversing then restores the base axis order.
+
+    Returns ``None`` for rank mismatch, non-positive strides, or a stride chain
+    that does not densely cover a contiguous block (holes / broadcast).
+    """
+    sizes = tuple(shape)
+    strides = tuple(strides)
+    if not sizes or len(sizes) != len(strides) or any(stride <= 0 for stride in strides):
+        return None
+    order = sorted(range(len(sizes)), key=lambda dim: (strides[dim], sizes[dim] != 1, -dim))
+    covered = 1
+    for dim in order:
+        if sizes[dim] > 1:
+            if strides[dim] != covered:
+                return None
+            covered *= sizes[dim]
+    return tuple(reversed(order)), covered
+
+
 def is_shape(candidate, allowed_type: tuple = (int,)) -> bool:
     """True if candidate is a Sequence whose every dim is an instance of allowed_type."""
     if not isinstance(candidate, Sequence):
