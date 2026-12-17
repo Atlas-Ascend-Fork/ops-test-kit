@@ -57,6 +57,7 @@ from ...utilities import (
 from ...utilities.dtypes import ACL_DTYPE_TO_ID, DTYPE_MAP, is_4bit_dtype
 from ..common.process import process_context
 from ..common.profiler import MsProfiler, TtkMsProfType
+from ..common.profiler.ms_profiler import read_core_metrics
 from ..common.testcase.batch import resolve_deterministic_level
 from .result import ApiProfilingResult
 from .runtime import AclInterface
@@ -324,10 +325,14 @@ class AclOpExecutor:
                     self._acl_sequence(stm)
                 )
             # Cycle Analysis
+            core_metrics = {}
             if self._dvc.is_model():
                 api_prof = "UNKNOWN"
                 op_prof = "TOTAL_CYCLE_TODO"
             else:
+                if success and self._prof_type != TtkMsProfType.NONE:
+                    # _process_total_cycles 会整理并清理原始采集目录。
+                    core_metrics = read_core_metrics(self._prof_result_path, self._ctx.api_name)
                 api_prof, op_prof = self._process_total_cycles()
             return ApiProfilingResult(
                 success,
@@ -338,6 +343,7 @@ class AclOpExecutor:
                 deterministic_status=det_status,
                 npu_memory=npu_memory,
                 execute_error=execute_error,
+                core_metrics=core_metrics,
             )
 
     @staticmethod

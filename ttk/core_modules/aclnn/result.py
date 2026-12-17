@@ -66,6 +66,8 @@ class ApiProfilingResult:
         deterministic_status: Optional[str] = None,
         npu_memory: Optional[float] = None,
         execute_error: Optional[str] = None,
+        *,
+        core_metrics=None,
     ):
         self.api_prof: Union[str, List[dict]] = api_prof
         self.op_prof: Union[str, List[dict]] = op_prof
@@ -78,6 +80,7 @@ class ApiProfilingResult:
         self.npu_memory: Optional[float] = npu_memory
         # Execute failure detail (plog errors / exception text), e.g. tiling interception.
         self.execute_error: Optional[str] = execute_error
+        self.core_metrics = core_metrics or {}
 
     @classmethod
     def fail(cls, fail_result: str) -> "ApiProfilingResult":
@@ -179,6 +182,7 @@ class AclnnReturnStructure(ReturnStructureBase):
         self.xpu_metrics = getattr(context, "xpu_metrics", {})
         # Performance data from msprof (already collected in ApiProfilingResult)
         prof_result = getattr(context, "prof_result", None)
+        self.core_metrics_by_mode = {"aclnn": getattr(prof_result, "core_metrics", {})}
         api_prof = getattr(prof_result, "api_prof", None) if prof_result else None
         op_prof = getattr(prof_result, "op_prof", None) if prof_result else None
         self.api_perf_us = _pick_api_avg_us(api_prof, getattr(context, "api_name", None))

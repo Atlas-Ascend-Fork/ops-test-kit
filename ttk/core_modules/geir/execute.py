@@ -43,6 +43,7 @@ import numpy as np
 from ttk.utilities import is_4bit_dtype, pack_4bits
 
 from ..common.comparison import invoke_pre_compare
+from ..common.profiler.core_metrics import CoreMetrics
 from ..kernel.device_state import clear_device_state
 from .output_parse import _parse_stdout
 from .perf_parse import _parse_msprof_task_duration
@@ -78,12 +79,13 @@ class GraphExecPlan:
 
 @dataclass
 class GraphExecResult:
-    """图执行段产出：最后一轮输出、确定性状态、设备耗时（µs，跨轮 median）、融合计数。"""
+    """图执行段产出包括末轮输出、确定性、平均每轮设备耗时、主算子指标和融合计数。"""
 
     outputs: List[np.ndarray] = field(default_factory=list)
     det_status: Optional[str] = None
     device_perf_us: Optional[float] = None
     fusion_pass_details: Optional[str] = None  # 末轮会话的单图融合计数（无新增为 None）
+    core_metrics: dict = field(default_factory=dict)
 
 
 def execute_graph(
@@ -122,7 +124,9 @@ def execute_graph(
         # 融合快照唯一出口：成功赋值 result，失败路径仅推进标记（防残留会话泄入下例）
         with contextlib.suppress(Exception):
             result.fusion_pass_details = _collect_fusion()
-    result.device_perf_us = _collect_round_perf(plan, prof_before, testcase.testcase_name)
+    metrics = CoreMetrics(getattr(testcase, "op_name", None))
+    result.device_perf_us = _collect_round_perf(plan, prof_before, testcase.testcase_name, on_summary=metrics.add)
+    result.core_metrics = metrics.result()
     result.det_status = _det_status(md5_list, deterministic, testcase.testcase_name)
     return result
 
@@ -331,7 +335,7 @@ def _new_prof_dirs(prof_path: str, before: frozenset) -> list:
     return [os.path.join(prof_path, entry) for entry in sorted(current - before)]
 
 
-def _collect_round_perf(plan: GraphExecPlan, prof_before: frozenset, case_name: str):
+def _collect_round_perf(plan: GraphExecPlan, prof_before: frozenset, case_name: str, *, on_summary=None):
     """单会话聚合：新增 PROF 目录内全部 Task Duration 求和，按采集轮数均摊。
 
     窗口轮数取 plan.run_total：run>1 时预热轮与首个运行轮不采集，run=1
@@ -345,7 +349,7 @@ def _collect_round_perf(plan: GraphExecPlan, prof_before: frozenset, case_name: 
         return None
     if len(new_dirs) > 1:
         logging.warning("[%s] GEIR perf: %s session dirs captured (expected 1); all included", case_name, len(new_dirs))
-    avg_us = _parse_msprof_task_duration(new_dirs, collected_rounds)
+    avg_us = _parse_msprof_task_duration(new_dirs, collected_rounds, on_summary=on_summary)
     if avg_us is None:
         logging.warning("[%s] GEIR perf: no task duration parsed from session dirs", case_name)
         return None

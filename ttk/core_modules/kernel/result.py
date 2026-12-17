@@ -283,11 +283,12 @@ class KernelExecuteResult:
     Kernel execution result: (cycle, output_bytes, OOB) — profiling is one facet.
     """
 
-    def __init__(self, cycle=None, output_bytes=(None,), oob: str = "UNKNOWN", det_status=None):
+    def __init__(self, cycle=None, output_bytes=(None,), oob: str = "UNKNOWN", det_status=None, core_metrics=None):
         self.cycle: Optional[Union[str, int, float, tuple]] = cycle
         self.output_bytes: Optional[Union[tuple, list]] = output_bytes
         self.oob: Optional[str] = oob
         self.det_status: Optional[str] = det_status  # dl=1 逐轮 MD5 结论（None=未开启）
+        self.core_metrics = core_metrics or {}
 
     @classmethod
     def fail(cls, fail_result: str) -> "KernelExecuteResult":
@@ -453,6 +454,11 @@ class KernelReturnStructure(ReturnStructureBase):
             context.cst_prof_result = KernelExecuteResult(passed, None)
         if not isinstance(context.bin_prof_result, KernelExecuteResult):
             context.bin_prof_result = KernelExecuteResult(passed, None)
+        self.core_metrics_by_mode = {
+            "dyn": context.dyn_prof_result.core_metrics,
+            "cst": context.cst_prof_result.core_metrics,
+            "bin": context.bin_prof_result.core_metrics,
+        }
         det_values = [
             getattr(context.dyn_prof_result, "det_status", None),
             getattr(context.cst_prof_result, "det_status", None),

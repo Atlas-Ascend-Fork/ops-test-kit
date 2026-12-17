@@ -29,6 +29,7 @@ from typing import List, Optional
 
 # Third-Party Packages
 from .base import KernelDetails, KernelInfo, Profiler, ProfileResult
+from .core_metrics import CoreMetrics
 from .types import (
     ACL_ERROR_DESC_DICT,
     AclProfType,
@@ -122,20 +123,46 @@ def find_newest_csv(prof_dir, prefixes) -> Optional[str]:
     return max(matches, key=lambda p: (_stat_mtime(p), os.path.basename(p)))
 
 
-def _extract_durations(csv_path, duration_col, type_col) -> List[float]:
-    """按 KERNEL_TASK_TYPES 过滤后抽取时长列（列缺失/坏值行跳过）。"""
-    results = []
-    with open(csv_path, encoding="utf-8", errors="replace") as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            if row.get(type_col, "") not in _KERNEL_TASK_TYPES:
-                continue
-            with contextlib.suppress(ValueError, KeyError):
-                results.append(float(row[duration_col]))
-    return results
+def _kernel_rows(csv_path, type_col="Task Type"):
+    with open(csv_path, encoding="utf-8-sig", errors="replace", newline="") as stream:
+        for row in csv.DictReader(stream):
+            if row.get(type_col) in _KERNEL_TASK_TYPES:
+                yield row
 
 
-def read_task_durations(prof_dir) -> List[float]:
+def _read_summary(path):
+    try:
+        return list(_kernel_rows(path))
+    except (OSError, csv.Error) as exc:
+        logging.warning("Failed to read AI Core counters from %s: %s", path, exc)
+        return []
+
+
+def _extract_durations(csv_path, on_summary):
+    """沿用耗时选表规则，op_summary 的指标与有效耗时在同一次读取中取出。"""
+    is_summary = os.path.basename(csv_path).startswith("op_summary_")
+    duration_col, type_col = ("Task Duration(us)", "Task Type") if is_summary else ("task_time(us)", "kernel_type")
+    durations, rows = [], []
+    for row in _kernel_rows(csv_path, type_col):
+        with contextlib.suppress(ValueError, KeyError, TypeError):
+            durations.append(float(row[duration_col]))
+            if is_summary and on_summary is not None:
+                rows.append(row)
+    if not durations or on_summary is None:
+        return durations
+    if not is_summary:
+        # task_time 无流水指标，只读同次导出的配套 op_summary。
+        folder, name = os.path.split(csv_path)
+        paired = os.path.join(folder, name.replace("task_time_", "op_summary_", 1))
+        if os.path.isfile(paired):
+            rows = _read_summary(paired)
+    # 整表读取成功后再提交，避免坏表回退时混入残留行。
+    for row in rows:
+        on_summary(row)
+    return durations
+
+
+def read_task_durations(prof_dir, *, on_summary=None) -> List[float]:
     """每 launch 的设备 Task Duration(us)——kernel/geir 通路的 op 级视图。
 
     候选 op_summary_（Task Duration(us)/Task Type）与 task_time_
@@ -151,18 +178,55 @@ def read_task_durations(prof_dir) -> List[float]:
                 candidates.append(os.path.join(root, f))
     candidates.sort(key=lambda p: (_stat_mtime(p), os.path.basename(p)), reverse=True)
     for path in candidates:
-        if os.path.basename(path).startswith("op_summary_"):
-            duration_col, type_col = "Task Duration(us)", "Task Type"
-        else:
-            duration_col, type_col = "task_time(us)", "kernel_type"
         try:
-            durations = _extract_durations(path, duration_col, type_col)
-        except OSError as e:
+            durations = _extract_durations(path, on_summary)
+        except (OSError, csv.Error) as e:
             logging.warning(f"Failed to read {path}: {e}")
             continue
         if durations:
             return durations
     return []
+
+
+def _median_task_rows(rows, durations):
+    """按耗时稳定排序，保留中位耗时对应的一行或两行。"""
+    samples = []
+    for row in rows:
+        with contextlib.suppress(ValueError, KeyError, TypeError):
+            samples.append((float(row["Task Duration(us)"]), row))
+    samples.sort(key=lambda item: item[0])
+    # 耗时也可能来自 task_time；两表的采集样本不一致时不填指标。
+    if [duration for duration, _ in samples] != sorted(durations):
+        logging.warning("Kernel timing samples differ from op_summary; counters left empty")
+        return []
+    n = len(samples)
+    return [row for _, row in samples[(n - 1) // 2 : n // 2 + 1]]
+
+
+def read_kernel_profile(prof_dir, operator):
+    """Kernel 每次只读一个采集目录，偶数次取中间两行都有的指标。"""
+    rows = []
+    durations = read_task_durations(prof_dir, on_summary=rows.append if operator else None)
+    if not rows:
+        return durations, {}
+    selected = _median_task_rows(rows, durations)
+    metrics = CoreMetrics(operator)
+    for row in selected:
+        metrics.add(row)
+    return durations, metrics.result(required_samples=len(selected))
+
+
+def read_core_metrics(prof_dir, operator):
+    """ACLNN 与 E2E CANN 的耗时来自统计表，流水指标单独从 op_summary 读取。"""
+    if not operator:
+        return {}
+    path = find_newest_csv(prof_dir, ("op_summary_",))
+    if not path:
+        return {}
+    metrics = CoreMetrics(operator)
+    for row in _read_summary(path):
+        metrics.add(row)
+    return metrics.result()
 
 
 def _parse_op_statistic_row(row) -> Optional[KernelInfo]:

@@ -33,6 +33,7 @@ from .base import (
     ProfileResult,
     _self_device_time,
 )
+from .core_metrics import CoreMetrics
 
 
 def _is_device_kernel(evt) -> bool:
@@ -251,7 +252,7 @@ def _kernel_row_value(row, graph=False):
     return (name, duration) if name and duration > 0 else None
 
 
-def parse_kernel_details_csv(csv_path, aclgraph=False, graph=False):
+def parse_kernel_details_csv(csv_path, aclgraph=False, graph=False, *, core_metrics=None):
     """Parse kernel_details.csv for per-kernel device timing.
 
     过滤规则见 _kernel_row_value（eager 丢空 Step Id / graph 统一丢图外
@@ -265,7 +266,7 @@ def parse_kernel_details_csv(csv_path, aclgraph=False, graph=False):
     total_device_us = 0.0
 
     try:
-        with open(csv_path, newline="") as f:
+        with open(csv_path, encoding="utf-8-sig", newline="") as f:
             reader = csv.DictReader(f)
             if use_graph and "Model ID" not in (reader.fieldnames or ()):
                 label = "ACLGraph" if aclgraph else "Graph-mode"
@@ -276,6 +277,8 @@ def parse_kernel_details_csv(csv_path, aclgraph=False, graph=False):
                 if value is None:
                     continue
                 name, duration = value
+                if core_metrics is not None:
+                    core_metrics.add(row)
                 total_device_us += duration
                 info = kernels_map.get(name)
                 if info is None:
@@ -353,6 +356,7 @@ class TorchNpuProfiler(FrameworkProfiler):
         self._outdir = os.path.join(config.root_path, "msprof", "e2e", self._testcase_name)
         os.makedirs(self._outdir, exist_ok=True)
         self._warmup_count = config.warmup_count
+        self._api_name = config.api_name
         self._aclgraph = config.aclgraph
         # aclgraph 是图模式的子集（torch.compile + npugraph_ex），过滤规则共用 graph
         self._graph = config.graph or config.aclgraph
@@ -381,9 +385,12 @@ class TorchNpuProfiler(FrameworkProfiler):
         kernels = []
         total_device_us = 0.0
         total_cpu_us = 0.0
+        core_metrics = CoreMetrics(self._api_name)
 
         if kernel_csv:
-            kernels, total_device_us = parse_kernel_details_csv(kernel_csv, aclgraph=self._aclgraph, graph=self._graph)
+            kernels, total_device_us = parse_kernel_details_csv(
+                kernel_csv, aclgraph=self._aclgraph, graph=self._graph, core_metrics=core_metrics
+            )
             if not kernels and not self._aclgraph:
                 logging.warning(
                     "NPU performance unavailable: no device kernel records with valid Step Id in %s", kernel_csv
@@ -399,6 +406,7 @@ class TorchNpuProfiler(FrameworkProfiler):
                 total_cpu_us=total_cpu_us,
             ),
             source="torch_npu",
+            core_metrics=core_metrics.result(),
         )
 
     def _find_csv(self, filename):

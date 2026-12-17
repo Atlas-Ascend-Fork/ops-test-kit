@@ -87,6 +87,7 @@ class FrameworkApiReturnStructure(ReturnStructureBase):
         self.batch_consistency_id = None
         self.deterministic_status = None
         self.precision_metrics = {}
+        self.core_metrics_by_mode = {}
         self.xpu_metrics = {}
         self.npu_memory = None
         self.golden_device_perf_us = None
@@ -125,6 +126,8 @@ class FrameworkApiReturnStructure(ReturnStructureBase):
             self.precision_status = precision_passed
 
         if profile_result:
+            if getattr(profile_result, "core_metrics", None):
+                self.core_metrics_by_mode[prefix.rstrip("_")] = profile_result.core_metrics
             if profile_result.elapsed_us > 0:
                 setattr(self, f"{prefix}device_perf_us", f"{profile_result.elapsed_us:.3f}")
             else:

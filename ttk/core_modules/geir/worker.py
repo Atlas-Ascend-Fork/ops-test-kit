@@ -187,7 +187,7 @@ def _merge_mode_result(result, mode_result, mode):
 
 _ABSORB_TRUTHY = ("cst_precision", "dyn_precision")  # 空串 = 未设置，不覆盖
 _ABSORB_NOT_NONE = ("cst_perf_us", "dyn_perf_us", "cst_fusion_raw", "dyn_fusion_raw")  # 0 为有效值
-_ABSORB_MERGE = ("xpu_metrics", "precision_metrics")
+_ABSORB_MERGE = ("xpu_metrics", "precision_metrics", "core_metrics_by_mode")
 
 
 def _absorb_fields(result, mode_result):
@@ -808,6 +808,9 @@ def _pack_result(mode, exec_result, compared, xpu_results, testcase):
     # batch 一致性 id 回传（在 TestcaseBase 派生；对齐 framework_api 形态，
     # dl=3 时 CSV 出非空 batch_consistency_id 列）
     result.batch_consistency_id = getattr(testcase, "batch_consistency_id", None)
+    if getattr(exec_result, "core_metrics", None):
+        key = "cst" if mode in ("const", "const_binary") else "dyn"
+        result.core_metrics_by_mode[key] = exec_result.core_metrics
     if mode in ("const", "const_binary"):
         result.cst_perf_us = exec_result.device_perf_us
         result.precision_metrics = {"cst": metrics or {}}

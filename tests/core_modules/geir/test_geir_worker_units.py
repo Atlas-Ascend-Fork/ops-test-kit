@@ -280,7 +280,7 @@ class TestExecuteGraphRunCount:
             state["rounds_seq"].append((pl.round_idx, pl.run_total))
             return [np.ones(2, dtype=np.float32)]
 
-        def _fake_collect(pl, before, case_name):
+        def _fake_collect(pl, before, case_name, *, on_summary=None):
             state["collect"] = (pl.run_total, case_name)
             return perf_value
 
@@ -357,7 +357,7 @@ class TestCollectRoundProf:
         parsed = []
         rounds_seen = []
 
-        def _fake_parse(dirs, rounds):
+        def _fake_parse(dirs, rounds, *, on_summary=None):
             parsed.append(list(dirs))
             rounds_seen.append(rounds)
             return value

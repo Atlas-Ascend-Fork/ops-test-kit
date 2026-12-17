@@ -80,8 +80,9 @@ interplay:
   with --no-prof, in starts a new manual dataset (kernel: in,golden).
   Without in, golden and xpu refresh only the requested outputs. Reuse
   saved inputs in the requested --dump-format, or generate from the
-  testcase when none are saved. Golden uses Enable/Promote; xpu writes
-  third-party outputs separately. --golden-mode XPU is not a refresh option.
+  testcase when none are saved. Enable and Promote generate CPU Golden.
+  --no-prof --golden-mode XPU --dump golden leaves Golden files unchanged.
+  Use --dump xpu to write third-party outputs separately.
   Unknown tokens fail fast at startup.""",
     },
     "golden-mode": {
@@ -179,9 +180,9 @@ applies to: kernel / geir / aclnn / e2e
 
 load direction (default, running on device):
   directories holding dumped datasets; matching testcase data is
-  restored instead of being regenerated. Cannot be combined with
-  --golden-mode Disable (stored goldens would violate the SKIP verdict);
-  incompatible with --validate.
+  restored instead of being regenerated. With --golden-mode Disable,
+  stored goldens are ignored and comparison is skipped.
+  Incompatible with --validate.
 
 dump direction (with --no-prof):
   --no-prof stops before device execution and writes a restorable
@@ -205,7 +206,7 @@ writing data or contacting XPU.
 
 typical pairing:
   --no-prof --dump in,golden        write a restorable manual dataset
-  --no-prof --dump golden           refresh CPU Golden from saved inputs or the testcase
+  --no-prof --dump golden           refresh CPU Golden in Enable or Promote mode
   --no-prof --dump xpu              collect fresh XPU outputs via the endpoint
   --no-prof --dump golden,xpu       refresh both, writing them to separate files
   --manual-data-dirs DIR            select the case data root

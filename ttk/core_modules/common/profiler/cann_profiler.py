@@ -38,6 +38,7 @@ class CannMsProfiler(FrameworkProfiler):
     def __init__(self, config: ProfilerConfig, backend=None):
         self._testcase_name = config.testcase_name or "unknown"
         self._outdir = os.path.join(config.root_path, "msprof", "e2e", self._testcase_name)
+        self._api_name = config.api_name
         self._dev_id = config.dev_id
         self._warmup_count = config.warmup_count
         self._backend = backend
@@ -93,6 +94,11 @@ class CannMsProfiler(FrameworkProfiler):
     def result(self, repeat_count) -> ProfileResult:
         """op_statistic 聚合经 MsProfiler.result（同 ms_profiler 域共享解析）；
         机制不可用/无数据 → 空结果（不降级墙钟）。"""
-        if self._prof is not None:
-            return self._prof.result(repeat_count)
-        return ProfileResult(source="disabled")
+        if self._prof is None:
+            return ProfileResult(source="disabled")
+        from .ms_profiler import read_core_metrics
+
+        result = self._prof.result(repeat_count)
+        if result.source == "msprof":
+            result.core_metrics = read_core_metrics(self._outdir, self._api_name)
+        return result

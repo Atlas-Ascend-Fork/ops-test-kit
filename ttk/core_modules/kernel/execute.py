@@ -37,7 +37,7 @@ from ttk.switches import get_global_storage
 from ...utilities import deep_flatten, get_dtype_width
 from ..common.process import process_context
 from ..common.profiler import MsProfiler, MsProfOpDfx, TtkMsProfType
-from ..common.profiler.ms_profiler import read_task_durations
+from ..common.profiler.ms_profiler import read_kernel_profile
 from .info_keeper import OpInfoKeeper
 from .result import KernelExecuteResult, RTSProfilingParam
 from .runtime import LaunchKernelArgs, RTSInterface, RTSInterfaceBase, rts_info
@@ -271,7 +271,11 @@ class KernelExecutor:
             else:
                 total_cycle = _process_total_cycles(profiling_data["TASK"])
             return KernelExecuteResult(
-                total_cycle, actual_result_byte_arrays, profiling_data["OOB"], profiling_data.get("DET")
+                total_cycle,
+                actual_result_byte_arrays,
+                profiling_data["OOB"],
+                profiling_data.get("DET"),
+                core_metrics=profiling_data.get("core_metrics"),
             )
 
     def _register_kernel(self) -> Optional[KernelExecuteResult]:
@@ -385,7 +389,7 @@ class KernelExecutor:
             elif md5_list:
                 profiling_data["DET"] = "PASS"
         if self._switches.task_profiling:
-            task_duration = self._process_msprof_cycles()
+            task_duration, profiling_data["core_metrics"] = self._process_msprof_cycles(status == "OK")
             if isinstance(task_duration, str):
                 # check TASK execute status.
                 if all([x == "OK"] for x in profiling_data["TASK"]):
@@ -630,16 +634,17 @@ class KernelExecutor:
     def _process_model_cycles(self):
         return "UNKNOWN"
 
-    def _process_msprof_cycles(self):
+    def _process_msprof_cycles(self, success):
         # CSV 读取在 common/profiler/ms_profiler（谁采集谁解析）；首轮隔离在
         # 采集窗口层（start_step，见 _rts_kernel_sequence_v2），统计取全窗口 median
         total_cycle = "UNKNOWN"
-        op_prof = read_task_durations(self._prof_result_path)
+        operator = self._param.kernel_name if success and not self._device.is_model() else None
+        op_prof, metrics = read_kernel_profile(self._prof_result_path, operator)
         if op_prof:
             logging.debug(f"MsProf Task Profiling result: {op_prof}")
             total_cycle = numpy.round(numpy.median(op_prof), 3)
 
-        return total_cycle
+        return total_cycle, metrics
 
     def _kernel_symbol_exists(self):
         kernel_full_path = str(pathlib.Path(self._param.kernel_dir, f"{self._param.kernel_name}.o"))

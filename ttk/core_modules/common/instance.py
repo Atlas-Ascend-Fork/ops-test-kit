@@ -51,6 +51,7 @@ from .comparison.recheck import RecheckCollector
 from .comparison.ulp import COMPARE_DETAIL_HEADER, iter_detail_rows, pop_ulp_payloads
 from .device import DSMI_HEALTH_STATE, DSMIInterface
 from .process import ProcessGroup, SimpleCommandProcess, Task, TaskKeeper
+from .profiler.core_metrics import core_metric_columns
 from .testcase import TestcaseBase
 from .testcase.batch import BATCH_RELATION_FIELDS, resolve_deterministic_level
 from .testcase.factory import UniversalTestcaseFactory
@@ -184,6 +185,7 @@ class InstanceBase(metaclass=ABCMeta):
         # Testcase
         self.case_original_headers: List[str] = []
         self.case_result_titles: Tuple[str] = ()
+        self._core_metric_columns = {}
         self.case_input_title: Tuple[str] = ()
         self._front_input_count: int = 0
         # Multiprocessing
@@ -1469,6 +1471,7 @@ class InstanceBase(metaclass=ABCMeta):
         input_titles = self._reorder_input_titles(input_titles)
         self.case_input_title = tuple(input_titles)
         self.case_result_title = tuple(result_titles)
+        self._core_metric_columns = core_metric_columns(self.switches)
         return self._compose_header()
 
     _FRONT_IDENTITY_HEADERS = ("testcase_name", "op_name", "api_name")
@@ -1490,7 +1493,7 @@ class InstanceBase(metaclass=ABCMeta):
         return tuple(front + rest)
 
     def _compose_header(self) -> tuple:
-        return self._assemble_row(self.case_input_title, self.case_result_title)
+        return self._assemble_row(self.case_input_title, (*self.case_result_title, *self._core_metric_columns))
 
     def _assemble_row(self, inputs: tuple, results: tuple) -> tuple:
         n = self._front_input_count
@@ -1505,8 +1508,7 @@ class InstanceBase(metaclass=ABCMeta):
         results = [main] * len(self.case_result_title)
         if len(results) > 0:
             results[0] = details  # store details.
-        inputs = task.testcase.pick_data(self.case_input_title)
-        return self._assemble_row(inputs, tuple(results))
+        return self._assemble_result_row(task, tuple(results))
 
     def _resolve_precision_status_idx(self, header: tuple) -> Optional[int]:
         try:
@@ -1652,7 +1654,7 @@ class InstanceBase(metaclass=ABCMeta):
             output_data = self.handle_error(task, "fail", (pid, result))
         else:
             self._collect_batch_summary(task, result)
-            output_data = self._assemble_result_row(task, self.handle_result(task, result))
+            output_data = self._assemble_result_row(task, self.handle_result(task, result), result)
             metrics = getattr(result, "precision_metrics", None)
             if self.switches.proc_no_reuse or self.recycle_worker(task, result):
                 proc.close()
@@ -1672,7 +1674,7 @@ class InstanceBase(metaclass=ABCMeta):
                 output_data = self.handle_error(task, "fail", (pid, result))
         elif result is not None:
             self._collect_batch_summary(task, result)
-            output_data = self._assemble_result_row(task, self.handle_result(task, result))
+            output_data = self._assemble_result_row(task, self.handle_result(task, result), result)
             metrics = getattr(result, "precision_metrics", None)
             # 多卡 worker 不复用（跨卡资源随进程退出统一回收）
             proc.close()
@@ -1683,12 +1685,15 @@ class InstanceBase(metaclass=ABCMeta):
             self._dispatch_result_row(task, output_data, metrics)
         self.testcase_complete()
 
-    def _assemble_result_row(self, task: Task, results: Optional[tuple]) -> Optional[tuple]:
+    def _assemble_result_row(self, task: Task, results: Optional[tuple], worker_result=None) -> Optional[tuple]:
         """结果列 + 输入列组装：handle_result 产出结果列，输入列（用例身份与
         声明字段）由基类统一拼装——通路 hook 只关心结果。"""
         if results is None:
             return None
 
+        if self._core_metric_columns:
+            by_mode = getattr(worker_result, "core_metrics_by_mode", {})
+            results += tuple(by_mode.get(mode, {}).get(key) for mode, key in self._core_metric_columns.values())
         inputs = task.testcase.pick_data(self.case_input_title)
         return self._assemble_row(inputs, results)
 

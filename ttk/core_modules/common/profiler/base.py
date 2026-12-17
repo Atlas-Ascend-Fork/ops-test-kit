@@ -54,6 +54,7 @@ class ProfileResult:
     kernel_details: Optional[KernelDetails] = None
     wall_us: Optional[float] = None
     source: str = ""
+    core_metrics: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -67,6 +68,7 @@ class ProfilerConfig:
     warmup_count: int = 0
     aclgraph: bool = False
     graph: bool = False
+    api_name: str = ""
 
 
 def _self_device_time(evt, device: str, device_time_attr: Optional[str] = None) -> float:

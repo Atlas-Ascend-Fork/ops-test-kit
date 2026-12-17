@@ -103,9 +103,6 @@ class ManualDataCase:
     def dump(self, testcase, case_type: str, inputs, goldens, switches, scalars=()) -> pathlib.Path:
         if self.store is None:
             raise ManualDataError("ManualDataCase has no backing store for write")
-        cfg = switches.dump_config
-        if not getattr(cfg, "dump_input", True) and getattr(switches, "golden_mode", "Enable") == "XPU":
-            raise ManualDataError("Output refresh does not support --golden-mode XPU; use --dump xpu")
         return self.store.dump(testcase, case_type, inputs, goldens, switches, scalars)
 
     def dump_xpu(self, third_parties: dict, switches, *, testcase=None) -> None:
@@ -437,11 +434,6 @@ class ManualDataStore:
             return saved
         if _all_roots_empty(directories):
             return None
-        # 回放就是复用已存 golden，所以只禁止 Disable：Disable 的 SUPPRESSED 分支
-        # 在 manual 装载之后才判断，放行会让本应跳过的生成结果参与比对。
-        # XPU / NPU / Promote 放行。
-        if getattr(switches, "golden_mode", "Enable") == "Disable":
-            raise ManualDataError("manual-data loading cannot be combined with --golden-mode Disable")
         if getattr(switches, "validate_only", False):
             raise ManualDataError("manual-data loading cannot be combined with --validate")
         if case_type == "kernel" and getattr(switches, "compile_only", False):
@@ -451,7 +443,12 @@ class ManualDataStore:
         store = cls(directories)
         if notify_before_load is not None:
             notify_before_load()
-        return store.load_case(testcase, case_type, require_goldens=require_goldens)
+        return store.load_case(
+            testcase,
+            case_type,
+            require_goldens=require_goldens,
+            load_goldens=getattr(switches, "golden_mode", "Enable") != "Disable",
+        )
 
     def dump(self, testcase, case_type: str, inputs, goldens, switches, scalars=()) -> pathlib.Path:
         """重建数据集，或独立写出本轮 CPU Golden。"""
@@ -731,7 +728,7 @@ class ManualDataStore:
         raise ManualDataError(f"manual-data case {testcase_name!r} was not found; checked: " + ", ".join(checked))
 
     @staticmethod
-    def _scan_case(case_dir: pathlib.Path, *, prepare_format=None):
+    def _scan_case(case_dir: pathlib.Path, *, prepare_format=None, load_goldens=True):
         entries_by_format = {file_format: {} for file_format in SUPPORTED_MANUAL_DATA_FORMATS}
         xpu_by_format = {file_format: {} for file_format in SUPPORTED_MANUAL_DATA_FORMATS}
         ignored_debug_files = []
@@ -767,6 +764,9 @@ class ManualDataStore:
                 continue
             if match is not None:
                 role, index_text, dtype_name, shape_token, current_format = match.groups()
+                # Disable 回放只恢复输入。旧 Golden 不参与格式选择和槽位校验。
+                if role == "golden" and not load_goldens:
+                    continue
                 # shape 段由写侧写入文件名（`_shape_`，存量数据是 `__shape_`）：
                 # 解析后供 load 侧自描述还原；出现在其他位置仍是协议违规
                 if shape_token is not None and (
@@ -828,7 +828,7 @@ class ManualDataStore:
             for file_format in SUPPORTED_MANUAL_DATA_FORMATS
             if entries_by_format[file_format] or xpu_by_format[file_format]
         ]
-        if prepare_format is not None and not available_formats:
+        if not available_formats:
             return {}, (), ""
         selected_format = available_formats[0]
         if len(available_formats) > 1:
@@ -858,10 +858,12 @@ class ManualDataStore:
         return files
 
     def load_case(
-        self, testcase, case_type: str, require_goldens: bool = True, *, prepare_format=None
+        self, testcase, case_type: str, require_goldens: bool = True, *, prepare_format=None, load_goldens=True
     ) -> Optional[ManualDataCase]:
         case_dir = self._find_case(testcase.testcase_name)
-        entries, xpu_entries, file_format = self._scan_case(case_dir, prepare_format=prepare_format)
+        entries, xpu_entries, file_format = self._scan_case(
+            case_dir, prepare_format=prepare_format, load_goldens=load_goldens
+        )
         if prepare_format is not None and not entries:
             return None
         full_input_specs = _input_specs(testcase, case_type)
@@ -882,8 +884,10 @@ class ManualDataStore:
         scalar_specs = _scalar_specs(testcase, case_type)
         scalar_files = self._ordered_files(entries, "scalar", len(scalar_specs))
 
-        golden_count = _expected_golden_count(testcase, case_type)
-        golden_files = self._ordered_files(entries, "golden", golden_count, required=require_goldens)
+        golden_files = []
+        if load_goldens:
+            golden_count = _expected_golden_count(testcase, case_type)
+            golden_files = self._ordered_files(entries, "golden", golden_count, required=require_goldens)
         inputs = self.load_inputs(input_files, input_specs, "input")
         if compact_inputs:
             inputs = _restore_pure_outputs(testcase, inputs, full_input_specs, saved_input_indexes)

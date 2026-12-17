@@ -470,11 +470,6 @@ def _configure_manual_data_dump(sw, command, directories):
         raise ValueError(
             f"--dump-format {cfg.file_format!r} is not restorable for manual-data output; use bin, pt, or npy"
         )
-    if not cfg.dump_input and sw.golden_mode == "XPU":
-        raise ValueError(
-            "--no-prof output refresh does not support --golden-mode XPU; "
-            "use --dump xpu for third-party outputs and Enable/Promote for Golden"
-        )
     if cfg.dump_golden and sw.golden_mode == "Disable":
         raise ValueError("--no-prof golden output requires CPU golden generation; --golden-mode Disable is invalid")
     if cfg.dump_golden and sw.golden_mode == "NPU":
@@ -506,11 +501,6 @@ def configure_manual_data(sw, args, command):
     if not sw.no_prof:
         if not directories:
             return
-        if sw.golden_mode == "Disable":
-            raise ValueError(
-                "--manual-data-dirs loading reuses the stored golden; "
-                "--golden-mode Disable (SKIP semantics) cannot be combined"
-            )
         if sw.validate_only:
             raise ValueError("--validate cannot be combined with --manual-data-dirs")
         if command == "kernel" and sw.compile_only:

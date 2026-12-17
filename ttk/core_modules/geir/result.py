@@ -48,6 +48,7 @@ class GeirReturnStructure(ReturnStructureBase):
         self.dyn_perf_us = None
         self.xpu_metrics = {}
         self.precision_metrics = {}
+        self.core_metrics_by_mode = {}
         self.deterministic_status = None
         self.batch_consistency_id = None
         # golden-mode NPU：golden 执行侧性能（逐模式生成，末模式值覆盖前值）

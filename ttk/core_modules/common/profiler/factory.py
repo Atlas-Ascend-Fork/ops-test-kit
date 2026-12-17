@@ -31,6 +31,7 @@ result_path/prof_type/start_step 等编排数据，在各自采集点直接构�
 
 __all__ = ["get_profiler"]
 
+from dataclasses import replace
 from typing import Optional
 
 from .base import DisabledProfiler, ProfilerConfig, WallClockProfiler
@@ -53,6 +54,7 @@ def get_profiler(
     if not config.enabled:
         return DisabledProfiler()
 
+    config = replace(config, api_name=api_name)
     # E2E 框架分派（按 api_name 前缀 + backend）
     if api_name.startswith(("tf.", "tensorflow.", "onnx.")):
         # tf 算子与 aclmdl 执行均不经 torch dispatcher，且 torch_npu profiler
