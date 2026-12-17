@@ -22,7 +22,6 @@ import pytest
 
 from ttk.core_modules.common.comparison.cross_check import CrossCheckComparison
 from ttk.core_modules.common.instance import InstanceBase
-from ttk.switches import SWITCHES, get_global_storage, set_global_storage
 
 
 class _FakeInstance(InstanceBase):
@@ -53,15 +52,6 @@ class _FakeInstance(InstanceBase):
 
     def get_device_info(self, dev_id):
         return ""
-
-
-@pytest.fixture
-def storage():
-    prev = get_global_storage()
-    sw = SWITCHES()
-    set_global_storage(sw)
-    yield sw
-    set_global_storage(prev)
 
 
 def _task(name):

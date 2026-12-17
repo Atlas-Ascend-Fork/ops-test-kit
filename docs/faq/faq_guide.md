@@ -112,6 +112,12 @@ python3 -m ttk list -i cases.csv --op add
 - 排除问题设备：`--devices='^2,^3'`（每个被剔除 ID 均需带 `^` 前缀，等价于全选后剔除，也可写 `'0-7,^2,^3'`）
 - 减少每张卡进程数：`--pc=1`
 
+GEIR 通路成批报 `GEIR serve process exited unexpectedly:` 且冒号后为空时，多为宿主或容器内存击穿：每卡各驻一个 serve 子进程（GEInitialize 约 8.5 秒、单个进程 RSS 可达 GB 级），多卡同时铺开可触发系统 SIGKILL——被杀进程无输出机会，报错携带的 stderr 尾巴因此为空。定位：
+
+- `journalctl -k | grep -i oom`（或 `journalctl -u systemd-oomd`）按失败时刻查击杀记录；容器内另核对 cgroup 内存限额
+- 报错尾部带 `[TTK-GEIR] GEInitialize failed` 的是另一形态：serve 存活到 GE 初始化但失败，真实原因在 `~/ascend/log/run/plog/plog-<pid>_<时间>.log`（GE 日志不走 stderr），按失败时刻对表
+- 规避：`--pc=1` 或 `--devices` 减少同时铺开的 serve 数
+
 ### 如何复现某次测试结果？
 
 固定随机种子：
@@ -134,7 +140,7 @@ python3 -m ttk kernel -i examples/case_store/kernel/cases.csv -t add_fp16_broadc
 
 ### onnx 用例报 `ONNX_OPSET_VERSION_UNSUPPORTED`？
 
-环境 onnx 包的 opset 版本超过 CANN atc ONNX 插件注册上限（18）。TTK 要求 onnx ≥ 1.13（Golden 依赖 ReferenceEvaluator）且 `onnx.defs.onnx_opset_version() ≤ 18`——CANN 9.2.x 配套 onnx 1.13.x：
+环境 onnx 包的 opset 版本超过 CANN atc ONNX 插件注册上限（18）。TTK 要求 onnx ≥ 1.13（Golden 依赖 ReferenceEvaluator）且 `onnx.defs.onnx_opset_version() ≤ 18`——CANN 配套 onnx 1.13.x：
 
 ```shell
 python3 -c "import onnx.defs; print(onnx.defs.onnx_opset_version())"   # 须 <= 18
@@ -175,7 +181,7 @@ rm -rf onnx_cache/<op_type>/
 | `ONNX_DOMAIN_UNSUPPORTED` | 解析 | api_name 带 domain 限定；仅支持默认 ai.onnx（`onnx.<OpType>`） |
 | `ONNX_DYNAMIC_INPUT_UNSUPPORTED` | 用例校验 | `tensor_view_shapes` 输入槽含 dim < 0（-1 动态标记）；onnx仅支持静态 shape |
 | `ONNX_ATTR_TYPE_UNSUPPORTED` | 解析 | 算子声明 TENSOR(S)/SPARSE_TENSOR(S)/GRAPH(S)/TYPE_PROTO(S) 载荷属性，CSV 标量属性无法构造 |
-| `ONNX_OPSET_VERSION_UNSUPPORTED` | 解析 | onnx 包 opset 超 atc 插件上限（18）；换装配套 onnx 版本（CANN 9.2.x → onnx 1.13.x） |
+| `ONNX_OPSET_VERSION_UNSUPPORTED` | 解析 | onnx 包 opset 超 atc 插件上限（18）；换装配套 onnx 版本（CANN → onnx 1.13.x） |
 | `ONNX_LAYOUT_UNSUPPORTED` | 绑定 | 填写了布局列（formats/storage_shapes/strides/offsets）；请清空这些列 |
 | `ONNX_OPTIONAL_INPUT_UNSUPPORTED` | 建模 | 非尾部 Optional 输入省略；调整 `tensor_view_shapes` 声明 |
 | `ONNX_DYNAMIC_OUTPUT_UNSUPPORTED` | om 装载 | 数据依赖 shape 的算子（NonZero/TopK 等）：atc 生成的 om 带动态维，输出 shape 无法恢复 |

@@ -46,15 +46,8 @@ def _parse(argv):
     return parser.parse_args(argv)
 
 
-@pytest.mark.parametrize("raw", ["0", "-1", "-100"])
-def test_testcase_count_rejects_non_positive(raw):
-    with pytest.raises(SystemExit) as exc_info:
-        _parse(["kernel", "-i", "cases.csv", f"--tc={raw}"])
-    assert exc_info.value.code == 2
-
-
-@pytest.mark.parametrize("raw", ["0.5", "abc"])
-def test_testcase_count_rejects_non_int(raw):
+@pytest.mark.parametrize("raw", ["0", "-1", "-100", "0.5", "abc"])
+def test_testcase_count_rejects_non_positive_or_non_int(raw):
     with pytest.raises(SystemExit) as exc_info:
         _parse(["kernel", "-i", "cases.csv", f"--tc={raw}"])
     assert exc_info.value.code == 2

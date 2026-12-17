@@ -160,14 +160,18 @@ class TestCompileStageRouting:
 
 
 class TestGraphModeGating:
-    def test_reconcile_inputs_skipped_for_graph(self):
+    def test_reconcile_inputs_skipped_for_graph(self, monkeypatch):
         # 图模式：input_tensor_slots 即便可物化也不得触碰（锚点端口基准不适用）
         tc = _graph_tc(
             input_tensor_slots=[object()],
             input_arrays=(np.zeros(3),),
             op_name="fused_mul_add_n",
         )
-        geir_worker._reconcile_inputs(tc)  # 不应抛错/不应访问 slots
+        reconcile = mock.MagicMock(side_effect=AssertionError("graph mode must not reconcile inputs"))
+        monkeypatch.setattr(geir_worker, "values_match_slots", reconcile)
+        monkeypatch.setattr(geir_worker, "_reconcile_input_bytes", reconcile)
+        geir_worker._reconcile_inputs(tc)
+        assert reconcile.call_count == 0
 
     def test_param_order_empty_for_graph(self):
         assert geir_worker._geir_param_order(_graph_tc()) == []

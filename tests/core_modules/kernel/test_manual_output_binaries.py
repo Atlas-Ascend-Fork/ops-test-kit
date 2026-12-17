@@ -14,61 +14,7 @@ normalize + validate + reshape in testcase_op.py.
 Mirrors TestNormalizeManualBinaries but for output side.
 """
 
-from unittest.mock import patch
-
 import pytest
-
-from ttk.core_modules.kernel.testcase import TestcaseKernel
-
-
-def _make_testcase(
-    op_name="Add",
-    input_shapes=((8,), (8,)),
-    input_dtypes=("float16", "float16"),
-    output_shapes=((8,),),
-    output_dtypes=("float16",),
-    **kwargs,
-):
-    case = TestcaseKernel()
-    case.testcase_name = f"test_{op_name or 'None'}"
-    case.op_name = op_name
-    case.input_shapes = input_shapes
-    case.input_dtypes = input_dtypes
-    case.output_shapes = output_shapes
-    case.output_dtypes = output_dtypes
-    case.input_ori_shapes = kwargs.pop("input_ori_shapes", input_shapes)
-    case.output_ori_shapes = kwargs.pop("output_ori_shapes", output_shapes)
-    case.attributes = kwargs.pop("attributes", {})
-    n_in = len(input_shapes)
-    n_out = len(output_shapes or ())
-    case.input_formats = kwargs.pop("input_formats", ("ND",) * n_in)
-    case.input_ori_formats = kwargs.pop("input_ori_formats", ("ND",) * n_in)
-    case.output_formats = kwargs.pop("output_formats", ("ND",) * n_out)
-    case.output_ori_formats = kwargs.pop("output_ori_formats", ("ND",) * n_out)
-    case.input_data_ranges = kwargs.pop("input_data_ranges", (None,) * n_in)
-    for k, v in kwargs.items():
-        setattr(case, k, v)
-    return case
-
-
-@pytest.fixture(autouse=True)
-def _mock_env(monkeypatch):
-    monkeypatch.delenv("ASCEND_HOME_PATH", raising=False)
-    monkeypatch.delenv("ASCEND_TOOLKIT_HOME", raising=False)
-    monkeypatch.delenv("ASCEND_OPP_PATH", raising=False)
-
-
-def _validate(case):
-    n_in = len(case.input_shapes) if case.input_shapes else 0
-    n_out = len(case.output_shapes) if case.output_shapes and not isinstance(case.output_shapes, str) else 0
-    with patch("ttk.core_modules.kernel.info_keeper.OpInfoKeeper") as mock:
-        mock.return_value.info_of.return_value = {
-            "coreType.value": "AiCore",
-            "inputs": [{"name": f"i{i}"} for i in range(n_in)],
-            "outputs": [{"name": f"o{i}"} for i in range(n_out)],
-        }
-        case.validate()
-
 
 # =====================================================================
 # Normalize: basic type conversions
@@ -111,27 +57,29 @@ class TestNormalizeManualOutputBinaries:
             "none-quoted-converted",
         ],
     )
-    def test_normalize_preserves_value(self, output_shapes, output_dtypes, value, expected):
+    def test_normalize_preserves_value(
+        self, output_shapes, output_dtypes, value, expected, make_kernel_case, validate_kernel_case
+    ):
         """验证 validate 后 manual_golden_binaries 等于 expected。"""
-        case = _make_testcase(output_shapes=output_shapes, output_dtypes=output_dtypes)
+        case = make_kernel_case(output_shapes=output_shapes, output_dtypes=output_dtypes)
         case.manual_golden_binaries = value
-        _validate(case)
+        validate_kernel_case(case)
         assert case.is_valid
         assert case.manual_golden_binaries == expected
 
-    def test_list_converted_to_tuple(self):
+    def test_list_converted_to_tuple(self, make_kernel_case, validate_kernel_case):
         """list 被 normalize 转换为 tuple，保留 isinstance 断言。"""
-        case = _make_testcase(output_shapes=((8,), (8,)), output_dtypes=("float16", "float16"))
+        case = make_kernel_case(output_shapes=((8,), (8,)), output_dtypes=("float16", "float16"))
         case.manual_golden_binaries = ["o1.bin", "o2.bin"]
-        _validate(case)
+        validate_kernel_case(case)
         assert case.is_valid
         assert isinstance(case.manual_golden_binaries, tuple)
 
-    def test_invalid_type_rejected(self):
+    def test_invalid_type_rejected(self, make_kernel_case, validate_kernel_case):
         """非 tuple/list/None/str 类型 → MANUAL_OUTPUT_BINARIES_INVALID。"""
-        case = _make_testcase(output_shapes=((8,),), output_dtypes=("float16",))
+        case = make_kernel_case(output_shapes=((8,),), output_dtypes=("float16",))
         case.manual_golden_binaries = 123
-        _validate(case)
+        validate_kernel_case(case)
         assert case.is_valid is False
         assert case.fail_reason == "MANUAL_OUTPUT_BINARIES_INVALID"
 
@@ -160,11 +108,11 @@ class TestValidateOutputBinariesFlat:
         ],
         ids=["flat-count-matches", "flat-with-none-output", "flat-trailing-none-padded"],
     )
-    def test_flat_valid(self, output_shapes, output_dtypes, value, expected):
+    def test_flat_valid(self, output_shapes, output_dtypes, value, expected, make_kernel_case, validate_kernel_case):
         """验证 flat binaries 与 outputs 匹配时 is_valid 为真（expected 为 tuple 时额外检查字段值）。"""
-        case = _make_testcase(output_shapes=output_shapes, output_dtypes=output_dtypes)
+        case = make_kernel_case(output_shapes=output_shapes, output_dtypes=output_dtypes)
         case.manual_golden_binaries = value
-        _validate(case)
+        validate_kernel_case(case)
         assert case.is_valid
         if expected is not True:
             assert case.manual_golden_binaries == expected
@@ -178,11 +126,13 @@ class TestValidateOutputBinariesFlat:
         ],
         ids=["flat-exceeds-outputs-rejected", "file-for-none-output-rejected", "missing-file-for-non-none-rejected"],
     )
-    def test_flat_rejected(self, output_shapes, output_dtypes, value, check_reason):
+    def test_flat_rejected(
+        self, output_shapes, output_dtypes, value, check_reason, make_kernel_case, validate_kernel_case
+    ):
         """验证 flat binaries 与 outputs 不匹配时 is_valid 为 False。"""
-        case = _make_testcase(output_shapes=output_shapes, output_dtypes=output_dtypes)
+        case = make_kernel_case(output_shapes=output_shapes, output_dtypes=output_dtypes)
         case.manual_golden_binaries = value
-        _validate(case)
+        validate_kernel_case(case)
         assert case.is_valid is False
         if check_reason:
             assert case.fail_reason == "MANUAL_OUTPUT_BINARIES_INVALID"
@@ -209,11 +159,13 @@ class TestValidateOutputBinariesNested:
         ],
         ids=["nested-preserved", "nested-with-none-in-tensorlist"],
     )
-    def test_nested_preserved(self, output_shapes, output_dtypes, value, expected):
+    def test_nested_preserved(
+        self, output_shapes, output_dtypes, value, expected, make_kernel_case, validate_kernel_case
+    ):
         """验证嵌套 binaries 与 TensorList output_shapes 匹配时被保留。"""
-        case = _make_testcase(output_shapes=output_shapes, output_dtypes=output_dtypes)
+        case = make_kernel_case(output_shapes=output_shapes, output_dtypes=output_dtypes)
         case.manual_golden_binaries = value
-        _validate(case)
+        validate_kernel_case(case)
         assert case.is_valid
         assert case.manual_golden_binaries == expected
 
@@ -236,11 +188,11 @@ class TestValidateOutputBinariesNested:
             "missing-file-for-non-none-tensorlist-rejected",
         ],
     )
-    def test_nested_rejected(self, output_shapes, output_dtypes, value):
+    def test_nested_rejected(self, output_shapes, output_dtypes, value, make_kernel_case, validate_kernel_case):
         """验证嵌套结构不匹配时 is_valid 为 False。"""
-        case = _make_testcase(output_shapes=output_shapes, output_dtypes=output_dtypes)
+        case = make_kernel_case(output_shapes=output_shapes, output_dtypes=output_dtypes)
         case.manual_golden_binaries = value
-        _validate(case)
+        validate_kernel_case(case)
         assert case.is_valid is False
 
 
@@ -270,11 +222,11 @@ class TestReshapeOutputBinaries:
         ],
         ids=["flat-to-nested", "flat-with-none-to-nested", "mixed-tensorlist-and-flat", "no-tensorlist-stays-flat"],
     )
-    def test_reshape(self, output_shapes, output_dtypes, value, expected):
+    def test_reshape(self, output_shapes, output_dtypes, value, expected, make_kernel_case, validate_kernel_case):
         """验证 flat binaries 被 reshape 为匹配 output_shapes 的结构。"""
-        case = _make_testcase(output_shapes=output_shapes, output_dtypes=output_dtypes)
+        case = make_kernel_case(output_shapes=output_shapes, output_dtypes=output_dtypes)
         case.manual_golden_binaries = value
-        _validate(case)
+        validate_kernel_case(case)
         assert case.is_valid
         assert case.manual_golden_binaries == expected
 
@@ -306,16 +258,16 @@ class TestFlatOutputBinariesProperties:
         ],
         ids=["flat", "nested", "mixed"],
     )
-    def test_flat_property(self, output_shapes, output_dtypes, value, expected):
+    def test_flat_property(self, output_shapes, output_dtypes, value, expected, make_kernel_case, validate_kernel_case):
         """验证 flat_manual_golden_binaries 在 flat/nested/mixed 下的返回值。"""
-        case = _make_testcase(output_shapes=output_shapes, output_dtypes=output_dtypes)
+        case = make_kernel_case(output_shapes=output_shapes, output_dtypes=output_dtypes)
         case.manual_golden_binaries = value
-        _validate(case)
+        validate_kernel_case(case)
         assert case.is_valid
         assert case.flat_manual_golden_binaries == expected
 
-    def test_flat_output_none_when_not_set(self):
+    def test_flat_output_none_when_not_set(self, make_kernel_case, validate_kernel_case):
         """未设置 manual_golden_binaries → flat 属性为 None。"""
-        case = _make_testcase()
-        _validate(case)
+        case = make_kernel_case()
+        validate_kernel_case(case)
         assert case.flat_manual_golden_binaries is None

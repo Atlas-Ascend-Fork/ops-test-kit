@@ -29,6 +29,8 @@ cat/clamp/where/ones/randint/cumsum/gather 代表）、torch_npu.npu_mm_all_redu
 随后更新 CHAIN_MATRIX 与 BASELINE_TORCH / BASELINE_TORCH_NPU。
 """
 
+import importlib.util
+
 import pytest
 
 try:
@@ -38,12 +40,7 @@ try:
 except Exception:
     HAS_TORCH = False
 
-try:
-    import torch_npu  # noqa: F401
-
-    HAS_TORCH_NPU = True
-except Exception:
-    HAS_TORCH_NPU = False
+HAS_TORCH_NPU = importlib.util.find_spec("torch_npu") is not None  # 只探测不导入
 
 pytestmark = pytest.mark.skipif(not HAS_TORCH, reason="torch 不可导入")
 
@@ -60,6 +57,8 @@ def _row_on_baseline(api_name: str) -> bool:
     if _base_version(torch.__version__) != BASELINE_TORCH:
         return False
     if api_name.startswith("torch_npu.") and HAS_TORCH_NPU:
+        import torch_npu
+
         return _base_version(torch_npu.__version__) == BASELINE_TORCH_NPU
     return True
 
@@ -135,7 +134,11 @@ def test_chain_winner_and_param_table(api_name, expected_source, expected_params
         # 胜者/参数表钉死按当期版本重新冻结（见模块 docstring）。
         assert info.source, f"{api_name}: 编排链结构异常 source={info.source!r}"
         assert info.params, f"{api_name}: 编排链结构异常 params={info.params!r}"
-        npu_ver = _base_version(torch_npu.__version__) if HAS_TORCH_NPU else "absent"
+        npu_ver = "absent"
+        if HAS_TORCH_NPU:
+            import torch_npu
+
+            npu_ver = _base_version(torch_npu.__version__)
         pytest.skip(
             f"非基线环境 torch={_base_version(torch.__version__)} torch_npu={npu_ver}"
             f"（钉死基线 torch={BASELINE_TORCH} / torch_npu={BASELINE_TORCH_NPU}）"

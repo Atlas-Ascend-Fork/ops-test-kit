@@ -22,44 +22,6 @@ import pytest
 
 from ttk.core_modules.kernel.testcase import TestcaseKernel
 
-
-def _make_testcase(
-    op_name="Add",
-    input_shapes=((8,), (8,)),
-    input_dtypes=("float16", "float16"),
-    output_shapes=((8,),),
-    output_dtypes=("float16",),
-    **kwargs,
-):
-    case = TestcaseKernel()
-    case.testcase_name = f"test_{op_name or 'None'}"
-    case.op_name = op_name
-    case.input_shapes = input_shapes
-    case.input_dtypes = input_dtypes
-    case.output_shapes = output_shapes
-    case.output_dtypes = output_dtypes
-    case.input_ori_shapes = kwargs.pop("input_ori_shapes", input_shapes)
-    case.output_ori_shapes = kwargs.pop("output_ori_shapes", output_shapes)
-    case.attributes = kwargs.pop("attributes", {})
-    n_in = len(input_shapes)
-    n_out = len(output_shapes) if isinstance(output_shapes, (tuple, list)) else 1
-    case.input_formats = kwargs.pop("input_formats", ("ND",) * n_in)
-    case.input_ori_formats = kwargs.pop("input_ori_formats", ("ND",) * n_in)
-    case.output_formats = kwargs.pop("output_formats", ("ND",) * n_out)
-    case.output_ori_formats = kwargs.pop("output_ori_formats", ("ND",) * n_out)
-    case.input_data_ranges = kwargs.pop("input_data_ranges", (None,) * n_in)
-    for k, v in kwargs.items():
-        setattr(case, k, v)
-    return case
-
-
-@pytest.fixture(autouse=True)
-def _mock_op_info(monkeypatch):
-    monkeypatch.delenv("ASCEND_HOME_PATH", raising=False)
-    monkeypatch.delenv("ASCEND_TOOLKIT_HOME", raising=False)
-    monkeypatch.delenv("ASCEND_OPP_PATH", raising=False)
-
-
 _DEFAULT_OP_INFO = {
     "coreType.value": "AiCore",
     "inputs": [{"name": "x"}, {"name": "y"}],
@@ -76,70 +38,65 @@ def _validate(case, op_info=_DEFAULT_OP_INFO):
 
 
 class TestValidateBasic:
-    def test_valid_minimal_case(self):
-        case = _make_testcase()
+    def test_valid_minimal_case(self, make_kernel_case):
+        case = make_kernel_case()
         _validate(case)
         assert case.is_valid
         assert case.fail_reason is None
 
-    def test_missing_op_name(self):
-        case = _make_testcase()
+    def test_missing_op_name(self, make_kernel_case):
+        case = make_kernel_case()
         case.op_name = None
         _validate(case)
         assert not case.is_valid
         assert case.fail_reason == "OP_NAME_MISSING"
 
-    def test_missing_output_shapes(self):
-        case = _make_testcase(output_shapes=None)
+    def test_missing_output_shapes(self, make_kernel_case):
+        case = make_kernel_case(output_shapes=None)
         _validate(case)
         assert not case.is_valid
         assert case.fail_reason == "STC_OUTPUT_NOT_SPECIFIED"
 
-    def test_output_shapes_elewise_inference(self):
-        case = _make_testcase(output_shapes="ELEWISE")
+    def test_output_shapes_elewise_inference(self, make_kernel_case):
+        case = make_kernel_case(output_shapes="ELEWISE")
         _validate(case)
         assert case.is_valid
         assert case.output_shapes == ((8,),)
 
-    def test_invalid_input_dtypes(self):
-        case = _make_testcase(input_dtypes=("badtype",))
+    def test_invalid_input_dtypes(self, make_kernel_case):
+        case = make_kernel_case(input_dtypes=("badtype",))
         _validate(case)
         assert not case.is_valid
         assert case.fail_reason == "STC_INPUT_DTYPES_INVALID"
 
-    def test_invalid_output_dtypes(self):
-        case = _make_testcase(output_dtypes=("badtype",))
+    def test_invalid_output_dtypes(self, make_kernel_case):
+        case = make_kernel_case(output_dtypes=("badtype",))
         _validate(case)
         assert not case.is_valid
         assert case.fail_reason == "OUTPUT_DTYPES_INVALID"
 
 
 class TestDynPropertyDerivation:
-    def test_dyn_non_shape_fields_same_as_stc(self):
-        case = _make_testcase()
+    def test_dyn_non_shape_fields_same_as_stc(self, make_kernel_case):
+        case = make_kernel_case()
         _validate(case)
         assert case.dyn_input_dtypes == case.input_dtypes
         assert case.dyn_input_formats == case.input_formats
         assert case.dyn_input_ori_formats == case.input_ori_formats
 
-    def test_is_valid_after_validate(self):
-        case = _make_testcase()
-        _validate(case)
-        assert case.is_valid
-
 
 class TestReadyForProfile:
-    def test_not_ready_initially(self):
-        case = _make_testcase()
+    def test_not_ready_initially(self, make_kernel_case):
+        case = make_kernel_case()
         assert not case.ready_for_profile()
 
-    def test_ready_after_3_compiles(self):
-        case = _make_testcase()
+    def test_ready_after_3_compiles(self, make_kernel_case):
+        case = make_kernel_case()
         case.compile_done = 3
         assert case.ready_for_profile()
 
-    def test_not_ready_after_2_compiles(self):
-        case = _make_testcase()
+    def test_not_ready_after_2_compiles(self, make_kernel_case):
+        case = make_kernel_case()
         case.compile_done = 2
         assert not case.ready_for_profile()
 
@@ -150,21 +107,21 @@ class TestCompileFailed:
         r.compile_result = status
         return r
 
-    def test_all_succ(self):
-        case = _make_testcase()
+    def test_all_succ(self, make_kernel_case):
+        case = make_kernel_case()
         for mode in ("dyn", "cst", "bin"):
             setattr(case, f"{mode}_compile_result", self._make_result("SUCC"))
         assert not case.compile_failed()
 
-    def test_all_fail_means_failed(self):
+    def test_all_fail_means_failed(self, make_kernel_case):
         # compile_failed() = 所有编译结果非 SUCC（全失败）; 任一 SUCC 即不算失败（有可用编译）
-        case = _make_testcase()
+        case = make_kernel_case()
         for mode in ("dyn", "cst", "bin"):
             setattr(case, f"{mode}_compile_result", self._make_result("FAIL"))
         assert case.compile_failed() is True
 
-    def test_compile_dynamic_op_success_with_cst(self):
-        case = _make_testcase()
+    def test_compile_dynamic_op_success_with_cst(self, make_kernel_case):
+        case = make_kernel_case()
         case.dyn_compile_result = self._make_result("FAIL")
         case.cst_compile_result = self._make_result("SUCC")
         case.bin_compile_result = self._make_result("FAIL")
@@ -172,10 +129,10 @@ class TestCompileFailed:
 
 
 class TestApplyCompileResult:
-    def test_apply_dynamic(self):
+    def test_apply_dynamic(self, make_kernel_case):
         from ttk.core_modules.kernel.compile.result import DynamicCompilationResult
 
-        case = _make_testcase()
+        case = make_kernel_case()
         result = DynamicCompilationResult()
         result.compile_result = "SUCC"
         result.func_params = ("x", "y")
@@ -184,10 +141,10 @@ class TestApplyCompileResult:
         assert case.dyn_compile_result is result
         assert case.compile_done == 1
 
-    def test_apply_const(self):
+    def test_apply_const(self, make_kernel_case):
         from ttk.core_modules.kernel.compile.result import ConstCompilationResult
 
-        case = _make_testcase()
+        case = make_kernel_case()
         result = ConstCompilationResult()
         result.compile_result = "SUCC"
         result.func_params = ("x", "y")
@@ -197,13 +154,13 @@ class TestApplyCompileResult:
 
 
 class TestTensorDict:
-    def test_bin_tensor_dict_with_const(self):
+    def test_bin_tensor_dict_with_const(self, make_kernel_case):
         op_info = {
             "coreType.value": "AiCore",
             "inputs": [{"name": "x"}, {"name": "y", "valueDepend": "required"}],
             "outputs": [{"name": "z"}],
         }
-        case = _make_testcase(
+        case = make_kernel_case(
             input_shapes=((3, 4), (2, 5)),
             output_shapes=((3, 5),),
         )
@@ -215,8 +172,8 @@ class TestTensorDict:
         assert inputs[0]["shape"] == (-2,)
         assert inputs[1]["shape"] == (-1, -1)
 
-    def test_bin_tensor_dict_none_input(self):
-        case = _make_testcase(input_shapes=(None, (3, 4)))
+    def test_bin_tensor_dict_none_input(self, make_kernel_case):
+        case = make_kernel_case(input_shapes=(None, (3, 4)))
         _validate(case)
         with patch("ttk.core_modules.kernel.info_keeper.OpInfoKeeper") as m:
             m.return_value.info_of.return_value = None
@@ -224,13 +181,13 @@ class TestTensorDict:
         assert inputs[0] is None
         assert inputs[1]["shape"] == (-2,)
 
-    def test_bin_tensor_dict_const_and_tensor_list_mixed(self):
+    def test_bin_tensor_dict_const_and_tensor_list_mixed(self, make_kernel_case):
         op_info = {
             "coreType.value": "AiCore",
             "inputs": [{"name": "x", "valueDepend": "required"}, {"name": "y"}, {"name": "z"}],
             "outputs": [{"name": "out"}],
         }
-        case = _make_testcase(
+        case = make_kernel_case(
             input_shapes=((2, 3), ((3, 4), (5, 6)), (7, 8)),
             input_dtypes=("float16", ("float16", "float16"), "float16"),
         )
@@ -244,8 +201,8 @@ class TestTensorDict:
         assert inputs[1][0]["shape"] == (-2,)
         assert inputs[2]["shape"] == (-2,)
 
-    def test_bin_tensor_dict_cached(self):
-        case = _make_testcase(
+    def test_bin_tensor_dict_cached(self, make_kernel_case):
+        case = make_kernel_case(
             input_shapes=((3, 4), (5, 6)),
             output_shapes=((3, 6),),
         )
@@ -258,13 +215,8 @@ class TestTensorDict:
 
 
 class TestConstInputIndexes:
-    def test_no_const_indexes_no_change(self):
-        case = _make_testcase()
-        _validate(case)
-        assert case.input_shapes == ((8,), (8,))
-
-    def test_const_indexes_preserves_stc(self):
-        case = _make_testcase(
+    def test_const_indexes_preserves_stc(self, make_kernel_case):
+        case = make_kernel_case(
             input_shapes=((1,), (1,), (1,)),
             input_dtypes=("float16", "float16", "float16"),
             output_shapes=((1,),),
@@ -276,28 +228,28 @@ class TestConstInputIndexes:
 
 
 class TestInputBytes:
-    def test_input_bytes_calculation(self):
-        case = _make_testcase()  # 默认 2× float16 (8,) = 2*(8*2) = 32 bytes
+    def test_input_bytes_calculation(self, make_kernel_case):
+        case = make_kernel_case()  # 默认 2× float16 (8,) = 2*(8*2) = 32 bytes
         _validate(case)
         assert case.input_bytes == 32
 
-    def test_output_bytes_calculation(self):
-        case = _make_testcase()  # 默认 1× float16 (8,) = 8*2 = 16 bytes
+    def test_output_bytes_calculation(self, make_kernel_case):
+        case = make_kernel_case()  # 默认 1× float16 (8,) = 8*2 = 16 bytes
         _validate(case)
         assert case.output_bytes == 16
 
 
 class TestGetCompilationHash:
-    def test_same_params_same_hash(self):
-        case1 = _make_testcase()
-        case2 = _make_testcase()
+    def test_same_params_same_hash(self, make_kernel_case):
+        case1 = make_kernel_case()
+        case2 = make_kernel_case()
         _validate(case1)
         _validate(case2)
         assert case1.get_compilation_hash() == case2.get_compilation_hash()
 
-    def test_different_params_different_hash(self):
-        case1 = _make_testcase()
-        case2 = _make_testcase(op_name="Sub")
+    def test_different_params_different_hash(self, make_kernel_case):
+        case1 = make_kernel_case()
+        case2 = make_kernel_case(op_name="Sub")
         _validate(case1)
         _validate(case2)
         assert case1.get_compilation_hash() != case2.get_compilation_hash()
@@ -337,14 +289,14 @@ class TestDynamicize:
 
 
 class TestNestedShapes:
-    def test_flat_backward_compat(self):
-        case = _make_testcase()
+    def test_flat_backward_compat(self, make_kernel_case):
+        case = make_kernel_case()
         _validate(case)
         assert case.tensor_list_distribution == (0, 0, 0)
         assert case.input_shapes == ((8,), (8,))
 
-    def test_nested_inputs_flattened(self):
-        case = _make_testcase(
+    def test_nested_inputs_flattened(self, make_kernel_case):
+        case = make_kernel_case(
             input_shapes=(((3, 4), (5, 4)), (8,)),
             input_dtypes=(("float16", "float16"), "float16"),
             input_formats=(("ND", "ND"), "ND"),
@@ -357,8 +309,8 @@ class TestNestedShapes:
         assert case.flat_input_shapes == ((3, 4), (5, 4), (8,))
         assert case.flat_input_dtypes == ("float16", "float16", "float16")
 
-    def test_nested_inputs_leading_none_slot(self):
-        case = _make_testcase(
+    def test_nested_inputs_leading_none_slot(self, make_kernel_case):
+        case = make_kernel_case(
             input_shapes=((None, (3, 4)), (8,)),
             input_dtypes=(("float16", "float16"), "float16"),
             input_ori_shapes=((None, (3, 4)), (8,)),
@@ -368,8 +320,8 @@ class TestNestedShapes:
         assert case.tensor_list_distribution == (2, 0, 0)
         assert case.flat_input_shapes == (None, (3, 4), (8,))
 
-    def test_nested_inputs_compressed_dtypes(self):
-        case = _make_testcase(
+    def test_nested_inputs_compressed_dtypes(self, make_kernel_case):
+        case = make_kernel_case(
             input_shapes=(((3, 4), (5, 4)), (8,)),
             input_dtypes=("float16",),
             output_dtypes=("float16",),
@@ -378,8 +330,8 @@ class TestNestedShapes:
         assert case.input_dtypes == (("float16", "float16"), "float16")
         assert case.flat_input_dtypes == ("float16", "float16", "float16")
 
-    def test_nested_outputs_and_elewise(self):
-        case = _make_testcase(
+    def test_nested_outputs_and_elewise(self, make_kernel_case):
+        case = make_kernel_case(
             input_shapes=((6, 4),),
             input_dtypes=("float16",),
             output_shapes=(((3, 4), (3, 4)),),
@@ -389,7 +341,7 @@ class TestNestedShapes:
         assert case.tensor_list_distribution == (0, 2)
         assert case.flat_output_shapes == ((3, 4), (3, 4))
 
-        case2 = _make_testcase(
+        case2 = make_kernel_case(
             input_shapes=(((3, 1), (1, 4)), (3, 4)),
             input_dtypes=(("float16", "float16"), "float16"),
             output_shapes="ELEWISE",
@@ -398,7 +350,7 @@ class TestNestedShapes:
         _validate(case2)
         assert case2.output_shapes == ((3, 4),)
 
-        incompatible = _make_testcase(
+        incompatible = make_kernel_case(
             input_shapes=(((3, 4), (5, 4)), (8,)),
             input_dtypes=(("float16", "float16"), "float16"),
             output_shapes="ELEWISE",
@@ -409,8 +361,8 @@ class TestNestedShapes:
         assert incompatible.fail_reason == "STC_OUTPUT_INFERENCE_FAILED"
         assert incompatible.output_shapes == "ELEWISE"
 
-    def test_precision_tolerances_and_ranges_broadcast(self):
-        case = _make_testcase(
+    def test_precision_tolerances_and_ranges_broadcast(self, make_kernel_case):
+        case = make_kernel_case(
             input_shapes=(((3, 4), (5, 4)), (8,)),
             input_dtypes=(("float16", "float16"), "float32"),
             output_shapes=(((8,), (8,)),),
@@ -466,29 +418,21 @@ class TestTensorApiFlatPrecision:
 class TestFlatPropertiesPreserveOriginal:
     """After validate(), original nested fields must be preserved as-is."""
 
-    def test_shapes_and_dtypes_preserved(self):
+    def test_shapes_and_dtypes_preserved(self, make_kernel_case):
         nested_shapes = (((3, 4), (5, 4)), (8,))
         nested_dtypes = (("float16", "float16"), "float16")
-        case = _make_testcase(input_shapes=nested_shapes, input_dtypes=nested_dtypes)
+        case = make_kernel_case(input_shapes=nested_shapes, input_dtypes=nested_dtypes)
         _validate(case)
         assert case.input_shapes == nested_shapes
         assert case.input_dtypes == nested_dtypes
         assert case.dyn_input_dtypes == case.input_dtypes
 
-    def test_compressed_dtypes_normalized(self):
-        case = _make_testcase(
-            input_shapes=(((3, 4), (5, 4)), (8,)),
-            input_dtypes=("float16",),
-        )
-        _validate(case)
-        assert case.input_dtypes == (("float16", "float16"), "float16")
-
 
 class TestDynPropertiesUseFlat:
     """flat_dyn_* properties provide flat backward-compatible access."""
 
-    def test_flat_dyn_inputs_and_outputs_from_nested(self):
-        case = _make_testcase(
+    def test_flat_dyn_inputs_and_outputs_from_nested(self, make_kernel_case):
+        case = make_kernel_case(
             input_shapes=(((3, 4), (5, 4)), (8,)),
             input_dtypes=(("float16", "float16"), "float32"),
             output_shapes=(((8,), (8,)),),
@@ -499,18 +443,18 @@ class TestDynPropertiesUseFlat:
         assert case.flat_dyn_input_dtypes == ("float16", "float16", "float32")
         assert case.flat_dyn_outputs == ((-1,), (-1,))
 
-    def test_input_bytes_uses_flat(self):
+    def test_input_bytes_uses_flat(self, make_kernel_case):
         """input_bytes correctly computes from flat inputs."""
-        case = _make_testcase(
+        case = make_kernel_case(
             input_shapes=(((3, 4), (5, 4)), (8,)),
             input_dtypes=(("float16", "float16"), "float16"),
         )
         _validate(case)
         assert case.input_bytes > 0
 
-    def test_output_bytes_uses_flat(self):
+    def test_output_bytes_uses_flat(self, make_kernel_case):
         """output_bytes correctly computes from flat outputs."""
-        case = _make_testcase(
+        case = make_kernel_case(
             output_shapes=(((8,), (8,)),),
             output_dtypes=(("float16", "float16"),),
         )
@@ -521,44 +465,24 @@ class TestDynPropertiesUseFlat:
 class TestSplitDistribution:
     """Input and output distributions are computed separately."""
 
-    def test_input_distribution_nested(self):
+    def test_input_distribution_nested(self, make_kernel_case):
         """input_distribution is inferred from nested input_shapes."""
-        case = _make_testcase(
+        case = make_kernel_case(
             input_shapes=(((3, 4), (5, 4)), (8,)),
             input_dtypes=(("float16", "float16"), "float16"),
         )
         _validate(case)
         assert case.input_distribution == (2, 0)
 
-    def test_output_distribution_nested(self):
-        """output_distribution is inferred from nested output_shapes."""
-        case = _make_testcase(
-            output_shapes=(((8,), (8,)),),
-            output_dtypes=(("float16", "float16"),),
-        )
-        _validate(case)
-        assert case.output_distribution == (2,)
-
-    def test_combined_distribution(self):
-        """tensor_list_distribution = input_dist + output_dist."""
-        case = _make_testcase(
-            input_shapes=(((3, 4), (5, 4)), (8,)),
-            input_dtypes=(("float16", "float16"), "float16"),
-            output_shapes=(((8,), (8,)),),
-            output_dtypes=(("float16", "float16"),),
-        )
-        _validate(case)
-        assert case.tensor_list_distribution == (2, 0, 2)
-
-    def test_flat_inputs_no_distribution(self):
+    def test_flat_inputs_no_distribution(self, make_kernel_case):
         """Flat inputs produce (0, 0) input_distribution."""
-        case = _make_testcase(input_shapes=((8,), (8,)))
+        case = make_kernel_case(input_shapes=((8,), (8,)))
         _validate(case)
         assert case.input_distribution == (0, 0)
 
-    def test_no_nested_outputs_no_distribution(self):
+    def test_no_nested_outputs_no_distribution(self, make_kernel_case):
         """Flat outputs produce (0,...) output_distribution matching len."""
-        case = _make_testcase(output_shapes=((8,),))
+        case = make_kernel_case(output_shapes=((8,),))
         _validate(case)
         assert case.output_distribution == (0,)
 
@@ -592,18 +516,18 @@ def _mock_compile_result(has_kernel_json=True, clear_atomic=False):
 
 
 class TestClearAtomicProperties:
-    def test_dyn_clear_atomic_from_compile_result(self):
-        case = _make_testcase()
+    def test_dyn_clear_atomic_from_compile_result(self, make_kernel_case):
+        case = make_kernel_case()
         case.dyn_compile_result = _mock_compile_result(clear_atomic=True)
         assert case.dyn_clear_atomic is True
 
-    def test_dyn_clear_atomic_force_ops(self):
-        case = _make_testcase(op_name="ones_like")
+    def test_dyn_clear_atomic_force_ops(self, make_kernel_case):
+        case = make_kernel_case(op_name="ones_like")
         case.dyn_compile_result = _mock_compile_result(clear_atomic=False)
         assert case.dyn_clear_atomic is True
 
-    def test_clear_atomic_no_compile_result(self):
-        case = _make_testcase()
+    def test_clear_atomic_no_compile_result(self, make_kernel_case):
+        case = make_kernel_case()
         assert case.dyn_clear_atomic is False
         assert case.cst_clear_atomic is False
         assert case.bin_clear_atomic is False
@@ -673,57 +597,57 @@ class TestExpandIndices:
 
 
 class TestAutoSetInplaceIndexes:
-    def test_no_inplace(self):
+    def test_no_inplace(self, make_kernel_case):
         op_info = {
             "coreType.value": "AiCore",
             "inputs": [{"name": "x"}, {"name": "y"}],
             "outputs": [{"name": "z"}],
         }
-        case = _make_testcase()
+        case = make_kernel_case()
         _validate(case, op_info=op_info)
         assert case.output_inplace_indexes is None or case.output_inplace_indexes == ()
 
-    def test_with_inplace(self):
+    def test_with_inplace(self, make_kernel_case):
         op_info = {
             "coreType.value": "AiCore",
             "inputs": [{"name": "x", "paramType": "default"}, {"name": "y", "paramType": "default"}],
             "outputs": [{"name": "x", "paramType": "default"}],
         }
-        case = _make_testcase()
+        case = make_kernel_case()
         _validate(case, op_info=op_info)
         assert case.output_inplace_indexes == (0,)
 
-    def test_param_type_mismatch(self):
+    def test_param_type_mismatch(self, make_kernel_case):
         op_info = {
             "coreType.value": "AiCore",
             "inputs": [{"name": "x", "paramType": "dynamic"}, {"name": "y", "paramType": "default"}],
             "outputs": [{"name": "x", "paramType": "default"}],
         }
-        case = _make_testcase()
+        case = make_kernel_case()
         _validate(case, op_info=op_info)
         assert case.fail_reason == "OUTPUT_INPLACE_INDEXES_ERROR"
 
 
 class TestConstInputIndexesOpInfo:
-    def test_value_depend_required(self):
+    def test_value_depend_required(self, make_kernel_case):
         op_info = {
             "coreType.value": "AiCore",
             "inputs": [{"name": "x", "valueDepend": "required"}, {"name": "y"}],
             "outputs": [{"name": "z"}],
         }
-        case = _make_testcase()
+        case = make_kernel_case()
         _validate(case, op_info=op_info)
         with patch("ttk.core_modules.kernel.info_keeper.OpInfoKeeper") as m:
             m.return_value.info_of.return_value = op_info
             assert case.const_input_indexes == (0,)
 
-    def test_no_value_depend(self):
+    def test_no_value_depend(self, make_kernel_case):
         op_info = {
             "coreType.value": "AiCore",
             "inputs": [{"name": "x", "valueDepend": "ignore"}, {"name": "y"}],
             "outputs": [{"name": "z"}],
         }
-        case = _make_testcase()
+        case = make_kernel_case()
         _validate(case, op_info=op_info)
         with patch("ttk.core_modules.kernel.info_keeper.OpInfoKeeper") as m:
             m.return_value.info_of.return_value = op_info
@@ -738,30 +662,30 @@ class TestSupportedRerunTitle:
 
 
 class TestSetCaseCoreType:
-    def test_core_type_from_global_storage(self):
-        case = _make_testcase()
+    def test_core_type_from_global_storage(self, make_kernel_case):
+        case = make_kernel_case()
         _validate(case)
         assert case.core_type == "AiCore"
 
-    def test_core_type_from_op_info(self):
+    def test_core_type_from_op_info(self, make_kernel_case):
         op_info = {
             "coreType.value": "VectorCore",
             "inputs": [{"name": "x"}],
             "outputs": [{"name": "y"}],
         }
-        case = _make_testcase()
+        case = make_kernel_case()
         _validate(case, op_info=op_info)
         assert case.core_type == "VectorCore"
 
-    def test_core_type_default_when_no_op_info(self):
-        case = _make_testcase()
+    def test_core_type_default_when_no_op_info(self, make_kernel_case):
+        case = make_kernel_case()
         _validate(case, op_info=None)
         assert case.core_type == "AiCore"
 
 
 class TestStcShapeSizeCheck:
-    def test_shape_out_of_bound(self):
-        case = _make_testcase(input_shapes=((999999999,),), input_dtypes=("float32",))
+    def test_shape_out_of_bound(self, make_kernel_case):
+        case = make_kernel_case(input_shapes=((999999999,),), input_dtypes=("float32",))
         mock_gs = MagicMock()
         mock_gs.core_type = None
         mock_gs.hbm_size_limit = 0
@@ -782,14 +706,14 @@ class TestStcShapeSizeCheck:
 
 
 class TestGetDynFuncParamName:
-    def test_basic(self):
-        case = _make_testcase()
+    def test_basic(self, make_kernel_case):
+        case = make_kernel_case()
         case.dyn_func_params = ("x", "y", "axis")
         result = case.get_dyn_func_param_name(2)
         assert result == "axis"
 
-    def test_with_list_distribution(self):
-        case = _make_testcase(
+    def test_with_list_distribution(self, make_kernel_case):
+        case = make_kernel_case(
             input_shapes=(((3, 4), (5, 4)), (8,)),
             input_dtypes=(("float16", "float16"), "float16"),
         )

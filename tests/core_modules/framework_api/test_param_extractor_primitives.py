@@ -35,24 +35,10 @@ from ttk.core_modules.framework_api.torch.param_extractor import (
 class TestParamInfo:
     @pytest.mark.parametrize(
         ("type_str", "attr"),
-        [
-            ("Tensor", "is_tensor"),
-        ],
-        ids=["Tensor"],
+        [("Tensor", "is_tensor"), ("Scalar[]", "is_scalar_list")],
+        ids=["Tensor", "scalar-list"],
     )
-    def test_is_tensor(self, type_str, attr):
-        """is_tensor 对 'Tensor'/'tensor' 均返回 True。"""
-        assert getattr(ParamInfo(name="x", type=type_str), attr) is True
-
-    @pytest.mark.parametrize(
-        ("type_str", "attr"),
-        [
-            ("Scalar[]", "is_scalar_list"),
-        ],
-        ids=["scalar-list"],
-    )
-    def test_is_scalar_and_scalar_list(self, type_str, attr):
-        """is_scalar / is_scalar_list 覆盖标量 + 标量列表。"""
+    def test_type_flags(self, type_str, attr):
         assert getattr(ParamInfo(name="x", type=type_str), attr) is True
 
     def test_defaults_and_var_positional(self):

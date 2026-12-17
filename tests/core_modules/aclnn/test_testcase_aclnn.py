@@ -729,16 +729,17 @@ class TestIsTorchDtypeSupportScalarList:
         assert case.flat_scalar_dtypes == ("float32", "float32")
         assert case.is_torch_dtype_support() is True
 
-    def test_flat_native_scalars_still_supported(self, make_testcase):
-        case = make_testcase(tensor_view_shapes=((4, 6),), tensor_dtypes=("float16",), scalar_dtypes=("float32",))
-        assert case.is_torch_dtype_support() is True
+    @pytest.mark.parametrize(
+        ("scalar_dtype", "expected"),
+        [("float32", True), ("hifloat8", False)],
+        ids=["native-scalar-supported", "non-native-scalar-unsupported"],
+    )
+    def test_scalar_dtype_support(self, make_testcase, scalar_dtype, expected):
+        case = make_testcase(tensor_view_shapes=((4, 6),), tensor_dtypes=("float16",), scalar_dtypes=(scalar_dtype,))
+        assert case.is_torch_dtype_support() is expected
 
     def test_non_native_tensor_dtype_unsupported(self, make_testcase):
         case = make_testcase(tensor_view_shapes=((4, 6),), tensor_dtypes=("int4",))
-        assert case.is_torch_dtype_support() is False
-
-    def test_non_native_scalar_dtype_unsupported(self, make_testcase):
-        case = make_testcase(tensor_view_shapes=((4, 6),), tensor_dtypes=("float16",), scalar_dtypes=("hifloat8",))
         assert case.is_torch_dtype_support() is False
 
 

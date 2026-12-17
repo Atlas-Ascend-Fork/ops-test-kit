@@ -27,17 +27,6 @@ from ttk.core_modules.framework_api.input_generate import (
 )
 
 
-def _make_switches(**overrides):
-    """构造测试用 SWITCHES 对象，默认 input_distribution='uniform'。"""
-    from ttk.switches import SWITCHES
-
-    sw = SWITCHES()
-    sw.input_distribution = "uniform"
-    for k, v in overrides.items():
-        setattr(sw, k, v)
-    return sw
-
-
 def _make_testcase(
     shapes,
     dtypes,
@@ -95,10 +84,10 @@ def _make_testcase(
 class TestDefaultGenerateInputs:
     """_default_generate_inputs: 默认输入张量生成逻辑。"""
 
-    def test_basic_input_generation(self):
+    def test_basic_input_generation(self, make_switches):
         """基本场景：两个 float32 张量正确生成。"""
         case = _make_testcase(shapes=((4,), (4,)), dtypes=("float32", "float32"))
-        switches = _make_switches()
+        switches = make_switches()
         inputs = _default_generate_inputs(case, switches)
         assert len(inputs) == 2
         assert inputs[0].shape == (4,)
@@ -106,10 +95,10 @@ class TestDefaultGenerateInputs:
         assert inputs[1].shape == (4,)
         assert inputs[1].dtype == np.float32
 
-    def test_complex32_input_keeps_lane_storage(self):
+    def test_complex32_input_keeps_lane_storage(self, make_switches):
         """complex32：视图即存储（fp16 + 尾维 2），不按声明形状坍缩成半数据。"""
         case = _make_testcase(shapes=((2, 3),), dtypes=("complex32",))
-        inputs = _default_generate_inputs(case, _make_switches())
+        inputs = _default_generate_inputs(case, make_switches())
         assert inputs[0].shape == (2, 3, 2)
         assert inputs[0].dtype == np.float16
 

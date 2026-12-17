@@ -103,13 +103,6 @@ def test_pop_ignores_placeholders():
     assert pop_ulp_payloads("SUPPRESSED") == {}
 
 
-def test_pop_preserves_custom_plugin_ulp_scalar():
-    """自定义插件的 ulp 标量指标保留在主表（检视意见 P2：不误摘不丢失）。"""
-    custom = {0: {"standard": "custom", "pass": False, "reason": "x", "ulp": 7}}
-    assert pop_ulp_payloads(custom) == {}
-    assert custom[0]["ulp"] == 7  # 主表保留，不触发明细文件
-
-
 # ---------------------------------------------------------------------------
 # iter_detail_rows：宽表渲染契约（三对列 / N/A / 参数并入 / reason / XPU golden）
 # ---------------------------------------------------------------------------

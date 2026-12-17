@@ -48,6 +48,7 @@ import logging
 import os
 import sys
 import tempfile
+import traceback
 
 # glibc <dlfcn.h>: RTLD_DEEPBIND —— 优先用本库自己的符号, 不被已加载库覆盖。
 # Python 未导出该常量, 按 glibc 定义硬编码(x86_64/aarch64 一致)。
@@ -114,6 +115,10 @@ class _CapturedFds:
         self._tmp.close()
 
 
+# 预载失败记录：(模块名, traceback 文本)，供 tests/conftest.py 止损提示取用。
+preload_failures = []
+
+
 def preload():
     """预载可用框架。任一框架不可用只记日志, 不影响其余框架与服务。"""
     loaded = []
@@ -139,6 +144,7 @@ def preload():
     # 还原 fd 之后再记日志, 否则日志本身也会被拦进临时文件
     for name, err in failures:
         logging.warning("preload %s failed (%s), skipped; captured output tail:\n%s", name, err, cap.tail())
+        preload_failures.append((name, "".join(traceback.format_exception(type(err), err, err.__traceback__))))
     cap.close()
     return loaded
 

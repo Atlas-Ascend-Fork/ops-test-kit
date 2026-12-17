@@ -35,6 +35,13 @@ def _proc_at(status, stage, timeout=10, age=100):
     return proc
 
 
+def _survives_update(proc):
+    try:
+        proc._update()
+    except TimeoutError as exc:
+        pytest.fail(f"_update must not time out: {exc}")
+
+
 class TestTimeoutRule:
     def test_tiling_stage_hang_now_covered(self):
         proc = _proc_at(PROCESS_STATUS_CODE.RUNNING, "OnDynOpTiling")
@@ -48,11 +55,11 @@ class TestTimeoutRule:
 
     def test_lock_wait_exempt(self):
         proc = _proc_at(PROCESS_STATUS_CODE.RUNNING, "OnAcquireLock")
-        proc._update()  # 协调性等待不受罚
+        _survives_update(proc)  # 协调性等待不受罚
 
     def test_idle_worker_exempt_even_with_stale_stage(self):
         proc = _proc_at(PROCESS_STATUS_CODE.IDLE, "OnProfilingPrint")
-        proc._update()
+        _survives_update(proc)
 
     def test_bootstrap_stuck_covered(self):
         proc = _proc_at(PROCESS_STATUS_CODE.LAUNCHED, None)  # LAUNCHED 后卡 bootstrap
@@ -61,14 +68,14 @@ class TestTimeoutRule:
 
     def test_within_timeout_no_fire(self):
         proc = _proc_at(PROCESS_STATUS_CODE.RUNNING, "OnDynOpTiling", age=1)
-        proc._update()
+        _survives_update(proc)
 
     def test_xpu_collect_wait_exempt(self):
         """OnXpuCollect（XPU/NPU 重叠的远端收割等待）豁免——协调性等待语义，
         join 上界由 dispatch deadline 兜底，不受 --proc-timeout 惩罚。"""
         proc = _proc_at(PROCESS_STATUS_CODE.RUNNING, "OnXpuCollect")
-        proc._update()  # 远端等待不受罚
+        _survives_update(proc)  # 远端等待不受罚
 
     def test_timeout_disabled_never_fires(self):
         proc = _proc_at(PROCESS_STATUS_CODE.RUNNING, "OnDynOpTiling", timeout=0)
-        proc._update()
+        _survives_update(proc)

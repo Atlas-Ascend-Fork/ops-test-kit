@@ -51,15 +51,15 @@ class TestParseCell:
         assert _resolve_builtin_cell("reduce_op", "max") is max
         assert _resolve_builtin_cell("reduce_op", "min") is min
 
-    def test_reduce_op_keeps_an_unknown_value(self):
+    @pytest.mark.parametrize(
+        ("column", "value"),
+        [("reduce_op", "prod"), ("op_name", "sum")],
+        ids=["unknown-value-kept", "mapping-only-applies-to-own-column"],
+    )
+    def test_resolve_builtin_cell(self, column, value):
         from ttk.core_modules.mc2.xlsx_case import _resolve_builtin_cell
 
-        assert _resolve_builtin_cell("reduce_op", "prod") == "prod"
-
-    def test_builtin_mapping_only_applies_to_its_own_column(self):
-        from ttk.core_modules.mc2.xlsx_case import _resolve_builtin_cell
-
-        assert _resolve_builtin_cell("op_name", "sum") == "sum"
+        assert _resolve_builtin_cell(column, value) == value
 
     def test_code_is_not_executed(self):
         """A cell must never run code: the reference uses eval() here."""
@@ -107,17 +107,16 @@ class TestResolveDeviceIds:
 class TestStartMethod:
     """Graph scenes must fork: TBE's compile subprocess dies under forkserver."""
 
-    def test_graph_scene_forks(self):
+    @pytest.mark.parametrize(
+        ("scene", "method"),
+        [("one_hccl_graph", "fork"), ("one_hccl_npu", "forkserver")],
+        ids=["graph-scene-forks", "npu-scene-uses-forkserver"],
+    )
+    def test_start_method_by_scene(self, scene, method):
         from ttk.core_modules.mc2.runner import RankRunner
 
-        runner = RankRunner([0, 1], 2, "one_hccl_graph")
-        assert runner.start_method() == "fork"
-
-    def test_npu_scene_uses_forkserver(self):
-        from ttk.core_modules.mc2.runner import RankRunner
-
-        runner = RankRunner([0, 1], 2, "one_hccl_npu")
-        assert runner.start_method() == "forkserver"
+        runner = RankRunner([0, 1], 2, scene)
+        assert runner.start_method() == method
 
     def test_environment_override_wins(self, monkeypatch):
         from ttk.core_modules.mc2.runner import RankRunner

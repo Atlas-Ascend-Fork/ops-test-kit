@@ -25,10 +25,9 @@ assertion that the first golden element is a numeric numpy.ndarray
 (not a sentinel string) would fail.
 """
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import numpy as np
-import pytest
 
 from ttk.core_modules.kernel import golden as _mod
 from ttk.core_modules.kernel.testcase import TestcaseKernel
@@ -63,35 +62,17 @@ def _make_testcase(
     return case
 
 
-def _mock_switches():
-    sw = MagicMock()
-    sw.dev_plat = "Ascend910B2"
-    sw.short_soc_version = "Ascend910B"
-    sw.golden_mode = "Enable"  # not Promote → __golden_mode is a no-op
-    sw.plugin_path = None
-    sw.overflow_mode = 0
-    return sw
-
-
-@pytest.fixture(autouse=True)
-def _mock_env(monkeypatch):
-    # Avoid real ASCEND toolkit lookups during construction/validate.
-    monkeypatch.delenv("ASCEND_HOME_PATH", raising=False)
-    monkeypatch.delenv("ASCEND_TOOLKIT_HOME", raising=False)
-    monkeypatch.delenv("ASCEND_OPP_PATH", raising=False)
-
-
 @patch("ttk.core_modules.kernel.golden.OpInfoKeeper")
 @patch("ttk.core_modules.kernel.golden.get_global_storage")
 @patch("ttk.core_modules.common.plugin.resolver.get_plugin_function")
 class TestKernelBuiltinGoldenDispatch:
     """KERNEL_GOLDEN[op] → numpy ufunc → numeric result (not a sentinel)."""
 
-    def test_neg_resolves_and_returns_numeric_array(self, mock_get_plugin, mock_sw, mock_op_info):
+    def test_neg_resolves_and_returns_numeric_array(self, mock_get_plugin, mock_sw, mock_op_info, mock_switches):
         """`neg` (numpy.negative, unary) end-to-end through _generate_golden."""
         # 1. No custom plugin → forces KERNEL_GOLDEN fallback.
         mock_get_plugin.return_value = None
-        mock_sw.return_value = _mock_switches()
+        mock_sw.return_value = mock_switches()
         mock_op_info.return_value.info_of.return_value = {"inputs": []}
 
         case = _make_testcase(
@@ -118,11 +99,13 @@ class TestKernelBuiltinGoldenDispatch:
         # Confirm get_plugin_function was consulted (proves the None→KERNEL_GOLDEN branch ran).
         mock_get_plugin.assert_called_once()
 
-    def test_generate_npu_golden_numpy_carrier_stays_cpu(self, mock_get_plugin, mock_sw, mock_op_info, monkeypatch):
+    def test_generate_npu_golden_numpy_carrier_stays_cpu(
+        self, mock_get_plugin, mock_sw, mock_op_info, monkeypatch, mock_switches
+    ):
         """golden-mode NPU：numpy golden 在 CPU 现算（source="cpu"、perf 为
         None），不构造 MsProfiler。"""
         mock_get_plugin.return_value = None
-        mock_sw.return_value = _mock_switches()
+        mock_sw.return_value = mock_switches()
         mock_op_info.return_value.info_of.return_value = {"inputs": []}
 
         def _no_profiler(*_args, **_kwargs):
@@ -147,12 +130,12 @@ class TestKernelBuiltinGoldenDispatch:
         np.testing.assert_array_equal(results[0], np.array([-1.0, 2.0, -3.0, 4.0], dtype="float32"))
 
     def test_generate_npu_golden_flattens_cpu_fallback_result(
-        self, mock_get_plugin, mock_sw, mock_op_info, monkeypatch
+        self, mock_get_plugin, mock_sw, mock_op_info, monkeypatch, mock_switches
     ):
         """NPU 执行失败回落 CPU 时 class 形 golden 返回裸数组：generate_npu_golden
         须 flatten 成输出槽列表（否则按声明 shape 截齐时槽位错乱）。同时钉住
         class/custom 分支的 torch_npu 设备初始化。"""
-        mock_sw.return_value = _mock_switches()
+        mock_sw.return_value = mock_switches()
         mock_op_info.return_value.info_of.return_value = {"inputs": []}
 
         import sys

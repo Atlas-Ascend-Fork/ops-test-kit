@@ -44,14 +44,6 @@ def _fake_snapshot():
     return {"api_info": {"aclnnFakeAdd": info}}
 
 
-@pytest.fixture
-def _clean_singleton():
-    saved = dict(Singleton._instances)
-    yield
-    Singleton._instances.clear()
-    Singleton._instances.update(saved)
-
-
 @pytest.mark.usefixtures("_clean_singleton")
 def test_restore_answers_queries_from_snapshot():
     snapshot = _fake_snapshot()
@@ -107,5 +99,12 @@ def test_worker_bootstrap_degrades_on_bad_payload():
     """恢复失败降级为日志，不抛（worker 惰性重解析兜底）。"""
     from ttk.core_modules.common.process.simple_command import _restore_keeper_snapshots
 
-    _restore_keeper_snapshots({"ttk.core_modules.aclnn.info_keeper": {}})
-    _restore_keeper_snapshots({"ttk.core_modules.no.such.module": {"x": 1}})
+    saved = dict(Singleton._instances)
+    try:
+        Singleton._instances.pop(_KEY, None)
+        _restore_keeper_snapshots({"ttk.core_modules.aclnn.info_keeper": {}})
+        _restore_keeper_snapshots({"ttk.core_modules.no.such.module": {"x": 1}})
+        assert _KEY not in Singleton._instances
+    finally:
+        Singleton._instances.clear()
+        Singleton._instances.update(saved)

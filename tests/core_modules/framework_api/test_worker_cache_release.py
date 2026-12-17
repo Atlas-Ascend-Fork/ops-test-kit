@@ -15,20 +15,8 @@
 
 from types import SimpleNamespace
 
-from ttk.core_modules.common.dump import DumpConfig
 from ttk.core_modules.framework_api import worker as e2e_worker
 from ttk.core_modules.framework_api.testcase import TestcaseE2e
-from ttk.switches import SWITCHES
-
-
-def _switches():
-    switches = SWITCHES()
-    switches.dump_config = DumpConfig()
-    switches.no_prof = False
-    switches.manual_data_dirs = ()
-    switches.cst_switches.enabled = False
-    switches.dyn_switches.enabled = False
-    return switches
 
 
 def _e2e_case(name):
@@ -49,9 +37,9 @@ def _e2e_case(name):
     return case
 
 
-def test_run_finally_calls_backend_reset(monkeypatch, tmp_path):
+def test_run_finally_calls_backend_reset(monkeypatch, tmp_path, make_e2e_switches):
     """run() 收尾恒触发清理：_run_profile 抛错（异常路径）同样走 finally。"""
-    switches = _switches()
+    switches = make_e2e_switches()
     ctx = SimpleNamespace(notify_status=lambda *_: None, change_name=lambda *_: None, storage={})
     released = []
 

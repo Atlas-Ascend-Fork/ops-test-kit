@@ -22,7 +22,6 @@ parse_cases 聚合层（选择器随迁 instance_base）。本文件钉模块级
 import pytest
 
 from ttk.core_modules.common.instance import _check_testcase_rerun
-from ttk.switches import SWITCHES, get_global_storage, set_global_storage
 
 
 class _PinCase:
@@ -36,36 +35,20 @@ class _PinCase:
         return ("precision_status", "dyn_kernel_name")
 
 
-@pytest.fixture
-def storage():
-    prev = get_global_storage()
-    sw = SWITCHES()
-    set_global_storage(sw)
-    yield sw
-    set_global_storage(prev)
-
-
 def test_no_rerun_targets_keeps_all(storage):
     storage.rerun_targets = None
     assert _check_testcase_rerun(_PinCase({})) is True
 
 
-def test_fail_value_is_rerun(storage):
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("FAIL", True), ("PASS", False), ("0.9987", False)],
+    ids=["fail-value-is-rerun", "pass-value-is-skipped", "numeric-value-is-skipped"],
+)
+def test_precision_status_value_decides_rerun(storage, value, expected):
     storage.rerun_targets = ["precision_status"]
-    case = _PinCase({"precision_status": "FAIL"})
-    assert _check_testcase_rerun(case) is True
-
-
-def test_pass_value_is_skipped(storage):
-    storage.rerun_targets = ["precision_status"]
-    case = _PinCase({"precision_status": "PASS"})
-    assert _check_testcase_rerun(case) is False
-
-
-def test_numeric_value_is_skipped(storage):
-    storage.rerun_targets = ["precision_status"]
-    case = _PinCase({"precision_status": "0.9987"})
-    assert _check_testcase_rerun(case) is False
+    case = _PinCase({"precision_status": value})
+    assert _check_testcase_rerun(case) is expected
 
 
 def test_unsupported_title_raises(storage):

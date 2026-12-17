@@ -15,6 +15,7 @@ override 文件立即放行、--no-memory-check 跳过。
 """
 
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -61,12 +62,10 @@ def test_gate_passes_when_headroom_sufficient(monkeypatch):
 
 def test_gate_no_check_skips_entirely(monkeypatch):
     """--no-memory-check → 连 psutil 都不碰。"""
-
-    def boom():
-        raise AssertionError("psutil must not be touched")
-
-    monkeypatch.setattr("psutil.virtual_memory", boom)
+    probe = MagicMock(side_effect=AssertionError("psutil must not be touched"))
+    monkeypatch.setattr("psutil.virtual_memory", probe)
     gate_host_memory(True, None)
+    assert probe.call_count == 0
 
 
 def test_gate_waits_until_memory_recovers(monkeypatch):

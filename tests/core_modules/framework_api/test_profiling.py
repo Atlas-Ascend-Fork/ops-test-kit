@@ -25,18 +25,6 @@ import pytest
 
 from ttk.core_modules.common.testcase.tensor import make_storage_view
 
-
-def _make_switches(**overrides):
-    """构造测试用 SWITCHES 对象，默认 input_distribution='uniform'。"""
-    from ttk.switches import SWITCHES
-
-    sw = SWITCHES()
-    sw.input_distribution = "uniform"
-    for k, v in overrides.items():
-        setattr(sw, k, v)
-    return sw
-
-
 # --- 模块级 compare 辅助函数（供参数化测试引用） ---
 
 
@@ -50,21 +38,21 @@ class TestDeterministicContract:
 
     @pytest.mark.parametrize("cli_level", [0, 1, 2, 3])
     @pytest.mark.parametrize("case_level", [None, 0, 1, 2, 3])
-    def test_level_priority_matrix(self, cli_level, case_level):
+    def test_level_priority_matrix(self, cli_level, case_level, make_switches):
         from ttk.core_modules.common.testcase.batch import resolve_deterministic_level
 
         case = SimpleNamespace(attributes={"batch_deterministic_level": case_level})
-        assert resolve_deterministic_level(_make_switches(deterministic_level=cli_level), case) == (
+        assert resolve_deterministic_level(make_switches(deterministic_level=cli_level), case) == (
             cli_level or case_level or 0
         )
 
     @pytest.mark.parametrize("case_level", [True, "3", 3.0, -1, 4])
-    def test_invalid_case_level_is_rejected(self, case_level):
+    def test_invalid_case_level_is_rejected(self, case_level, make_switches):
         from ttk.core_modules.common.testcase.batch import resolve_deterministic_level
 
         with pytest.raises(ValueError, match="batch_deterministic_level"):
             resolve_deterministic_level(
-                _make_switches(), SimpleNamespace(attributes={"batch_deterministic_level": case_level})
+                make_switches(), SimpleNamespace(attributes={"batch_deterministic_level": case_level})
             )
 
     def test_reused_worker_resets_level_and_retries_failed_set(self):
@@ -85,14 +73,14 @@ class TestDeterministicContract:
         assert process.storage["_deterministic_level"] == 0
 
     @pytest.mark.parametrize("level", [0, 3])
-    def test_failed_level_stops_case_before_execution(self, level, caplog):
+    def test_failed_level_stops_case_before_execution(self, level, caplog, make_switches):
         from ttk.core_modules.framework_api import worker as module
 
         process = MagicMock(storage={"_deterministic_level": 1})
         backend = MagicMock()
         backend.set_deterministic_level.side_effect = RuntimeError("unsupported runtime")
         case = SimpleNamespace(is_valid=True, testcase_name="bad_environment", api_name="add", attributes={})
-        switches = _make_switches(deterministic_level=level)
+        switches = make_switches(deterministic_level=level)
         with patch.object(module, "get_global_storage", return_value=switches), patch.object(
             module, "process_context", return_value=process
         ), patch.object(module, "_get_or_create_backend", return_value=backend), patch.object(
@@ -111,7 +99,7 @@ class TestDeterministicContract:
         "missing",
         [(), ("batch_axis",), ("batch_slice_info",), ("batch_seed",), ("batch_axis", "batch_slice_info", "batch_seed")],
     )
-    def test_batch_execution_log(self, prepare, cli_level, missing, caplog):
+    def test_batch_execution_log(self, prepare, cli_level, missing, caplog, make_switches):
         from ttk.core_modules.common.instance import InstanceBase
 
         malformed = SimpleNamespace(is_enabled=True, is_valid=True, attributes={"batch_deterministic_level": "bad"})
@@ -127,7 +115,7 @@ class TestDeterministicContract:
         for name in missing:
             setattr(case, name, None)
         instance = SimpleNamespace(
-            switches=_make_switches(
+            switches=make_switches(
                 test_mode="framework-api",
                 deterministic_level=cli_level,
                 no_prof=prepare,
@@ -151,7 +139,7 @@ class TestDeterministicContract:
 
         # 收尾提示：以 _batch_summaries 非空为准（实际比过才提示）
         instance2 = SimpleNamespace(
-            switches=_make_switches(test_mode="framework-api"),
+            switches=make_switches(test_mode="framework-api"),
             _batch_summaries={},
         )
         with caplog.at_level("INFO"):
@@ -165,7 +153,7 @@ class TestDeterministicContract:
         assert "scripts/compare_batch_consistency.py" in caplog.text
 
     @pytest.mark.parametrize("complete", [False, True])
-    def test_npu_preprocess_forwards_only_complete_batch_relation(self, complete):
+    def test_npu_preprocess_forwards_only_complete_batch_relation(self, complete, make_switches):
         """Keep preprocessing aligned with ordinary input/golden relation forwarding."""
         from ttk.core_modules.common.invoke import _npu_preprocess_extras
         from ttk.core_modules.common.testcase.batch import BATCH_RELATION_FIELDS
@@ -177,7 +165,7 @@ class TestDeterministicContract:
             batch_slice_info=((((0, 1, 1),),),) if complete else None,
             batch_seed=(((7,),),),
         )
-        extras = _npu_preprocess_extras(testcase, _make_switches(), SimpleNamespace(overload_params=()))
+        extras = _npu_preprocess_extras(testcase, make_switches(), SimpleNamespace(overload_params=()))
         forwarded = {name: extras[name] for name in BATCH_RELATION_FIELDS if name in extras}
         assert forwarded == ({name: getattr(testcase, name) for name in BATCH_RELATION_FIELDS} if complete else {})
 
@@ -282,7 +270,7 @@ class TestApplyPreCompareReturnMode:
 class TestPreCompareEndToEnd:
     """统一比对入口（evaluate_eager_precision 内联）：pre→custom 顺序、变换到达钩子、调用方隔离。"""
 
-    def test_pre_compare_transforms_then_custom_wins(self):
+    def test_pre_compare_transforms_then_custom_wins(self, make_switches):
         """pre_compare 返回模式变换数据 → custom 收到变换后数据；调用方列表不被改写。"""
         from ttk.core_modules.framework_api import compare as prof_module
         from ttk.core_modules.framework_api.result import FrameworkApiReturnStructure
@@ -306,7 +294,7 @@ class TestPreCompareEndToEnd:
         case.flat_precision_tolerances = None
         case.flat_absolute_precision = None
 
-        sw = _make_switches()
+        sw = make_switches()
         sw.plugin_path = "/fake/path"
 
         result = [np.array([1.0, 2.0])]
@@ -357,11 +345,6 @@ class TestTryCustomCompareAdapt:
         case.testcase_name = "test_0"
         case.output_dist = output_dist
         return case
-
-    def _make_switches(self):
-        sw = _make_switches()
-        sw.plugin_path = "/fake/path"
-        return sw
 
     @pytest.mark.parametrize(
         ("output_dist", "compare_fn", "result_arr", "golden_arr", "expected_p", "expected_is_pass"),
@@ -414,7 +397,7 @@ class TestTryCustomCompareAdapt:
 class TestCustomCompareEndToEnd:
     """evaluate_eager_precision 端到端：自定义 compare / 回退 / 失败路径。"""
 
-    def test_evaluate_precision_uses_custom_compare(self):
+    def test_evaluate_precision_uses_custom_compare(self, make_switches):
         """Verify evaluate_eager_precision uses custom compare when available."""
         from ttk.core_modules.framework_api import compare as prof_module
         from ttk.core_modules.framework_api.result import FrameworkApiReturnStructure
@@ -430,7 +413,7 @@ class TestCustomCompareEndToEnd:
         case.flat_precision_tolerances = None
         case.flat_absolute_precision = None
 
-        sw = _make_switches()
+        sw = make_switches()
         sw.plugin_path = "/fake/path"
 
         result = [np.array([1.0, 2.0])]
@@ -448,7 +431,7 @@ class TestCustomCompareEndToEnd:
         assert return_struct.eager_precision == "100.0%"
         assert return_struct.precision_status == "PASS"
 
-    def test_evaluate_precision_falls_back_to_builtin(self):
+    def test_evaluate_precision_falls_back_to_builtin(self, make_switches):
         """Verify evaluate_eager_precision uses built-in compare when no custom compare."""
         from ttk.core_modules.framework_api import compare as prof_module
         from ttk.core_modules.framework_api.result import FrameworkApiReturnStructure
@@ -461,7 +444,7 @@ class TestCustomCompareEndToEnd:
         case.flat_precision_tolerances = None
         case.flat_absolute_precision = None
 
-        sw = _make_switches()
+        sw = make_switches()
         sw.plugin_path = None  # no plugin path → no custom compare
 
         result = [np.array([1.0, 2.0])]
@@ -483,7 +466,7 @@ class TestCustomCompareEndToEnd:
         assert captured.get("called") is True
         assert return_struct.eager_precision == "100.0%"
 
-    def test_evaluate_precision_custom_compare_failure(self):
+    def test_evaluate_precision_custom_compare_failure(self, make_switches):
         """Verify custom compare exception → COMPARE_FAILURE."""
         from ttk.core_modules.framework_api import compare as prof_module
         from ttk.core_modules.framework_api.result import FrameworkApiReturnStructure
@@ -499,7 +482,7 @@ class TestCustomCompareEndToEnd:
         case.flat_precision_tolerances = None
         case.flat_absolute_precision = None
 
-        sw = _make_switches()
+        sw = make_switches()
         sw.plugin_path = "/fake/path"
 
         result = [np.array([1.0])]

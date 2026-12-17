@@ -14,11 +14,44 @@
 #   A) import torch_npu -> import tensorflow            → dumped core
 #   B) import 本 shim   -> import torch_npu/tensorflow  → 两者都可用
 # 不做这一步, 任何在同一进程里同时碰到两个框架的用例都只能 skip 掉。
+import importlib.util
+import sys
 from pathlib import Path
 
 import pytest
 
-import ttk.remote.server._framework_preload  # noqa: F401  仅为触发受控预载
+from ttk.remote.server import _framework_preload
+
+# torch 首次导入失败被 preload 吞掉后进程已不可恢复：任何 import torch 重跑
+# __init__ 都会撞 triton 单例或段错误。占住 sys.modules["torch"] 让后续导入按 ImportError 干净失败。
+_TORCH_BROKEN = importlib.util.find_spec("torch") is not None and "torch" not in sys.modules
+if _TORCH_BROKEN:
+    sys.modules["torch"] = None
+
+
+def pytest_collectreport(report):
+    """首个 torch 相关收集错误处带原始 traceback 退出，防止连环报错。"""
+    if not report.failed:
+        return
+    text = str(report.longrepr)
+    if not _TORCH_BROKEN and "Only a single TORCH_LIBRARY" not in text:
+        return
+    if "torch" not in text.lower():
+        return
+    _torch_tb = next(
+        (tb for name, tb in _framework_preload.preload_failures if name == "torch"),
+        "(见 preload warning)",
+    )
+    pytest.exit(
+        f"torch 导入失败（首个受影响：{report.nodeid}），终止会话。\n"
+        "\n"
+        f"原始失败（preload 捕获）：\n{_torch_tb}\n"
+        "排查：\n"
+        "- 属 torch/torch_npu/triton/CANN 环境组合问题，非本仓代码问题；\n"
+        "- python3 -c 'import torch' 单独验证；失败与进程状态相关，重试可能通过；\n"
+        "- 不依赖 torch 的目录可正常跑；建议 ulimit -c 0 防退出段错误落 core。",
+        returncode=2,
+    )
 
 
 @pytest.fixture(autouse=True)

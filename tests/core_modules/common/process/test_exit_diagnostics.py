@@ -15,24 +15,21 @@ import os
 import signal
 import time
 
+import pytest
+
 from ttk.core_modules.common.process import SimpleCommandProcess, describe_exit
 
 
 class TestDescribeExit:
-    def test_sigsegv_decoded_with_hint(self):
-        s = describe_exit(-11)
-        assert "SIGSEGV" in s
-        assert "segfault" in s
-
-    def test_sigkill_decoded_with_oom_hint(self):
-        s = describe_exit(-9)
-        assert "SIGKILL" in s
-        assert "OOM" in s
-
-    def test_sigterm_decoded_with_timeout_hint(self):
-        s = describe_exit(-15)
-        assert "SIGTERM" in s
-        assert "proc-timeout" in s
+    @pytest.mark.parametrize(
+        ("code", "signal", "hint"),
+        [(-11, "SIGSEGV", "segfault"), (-9, "SIGKILL", "OOM"), (-15, "SIGTERM", "proc-timeout")],
+        ids=["sigsegv", "sigkill", "sigterm"],
+    )
+    def test_signal_decoded_with_hint(self, code, signal, hint):
+        s = describe_exit(code)
+        assert signal in s
+        assert hint in s
 
     def test_positive_exit_not_mislabeled_as_signal(self):
         # 正退出码是普通 exit——不得误标为信号（exit 1 ≠ SIGHUP）

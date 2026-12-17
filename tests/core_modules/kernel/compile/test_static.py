@@ -13,51 +13,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from ttk.core_modules.kernel.testcase import TestcaseKernel
-
-
-def _make_testcase(
-    op_name="Add",
-    input_shapes=((8,), (8,)),
-    input_dtypes=("float16", "float16"),
-    output_shapes=((8,),),
-    output_dtypes=("float16",),
-    **kwargs,
-):
-    case = TestcaseKernel()
-    case.testcase_name = f"test_{op_name or 'None'}"
-    case.op_name = op_name
-    case.input_shapes = input_shapes
-    case.input_dtypes = input_dtypes
-    case.output_shapes = output_shapes
-    case.output_dtypes = output_dtypes
-    case.input_ori_shapes = kwargs.pop("input_ori_shapes", input_shapes)
-    case.output_ori_shapes = kwargs.pop("output_ori_shapes", output_shapes)
-    case.attributes = kwargs.pop("attributes", {})
-    n_in = len(input_shapes)
-    n_out = len(output_shapes or ())
-    case.input_formats = kwargs.pop("input_formats", ("ND",) * n_in)
-    case.input_ori_formats = kwargs.pop("input_ori_formats", ("ND",) * n_in)
-    case.output_formats = kwargs.pop("output_formats", ("ND",) * n_out)
-    case.output_ori_formats = kwargs.pop("output_ori_formats", ("ND",) * n_out)
-    case.input_data_ranges = kwargs.pop("input_data_ranges", (None,) * n_in)
-    for k, v in kwargs.items():
-        setattr(case, k, v)
-    return case
-
-
-@pytest.fixture(autouse=True)
-def _mock_env(monkeypatch):
-    monkeypatch.delenv("ASCEND_HOME_PATH", raising=False)
-    monkeypatch.delenv("ASCEND_TOOLKIT_HOME", raising=False)
-    monkeypatch.delenv("ASCEND_OPP_PATH", raising=False)
-
 
 class TestStaticCompilation:
     @patch("ttk.core_modules.kernel.compile.static.process_context")
     @patch("ttk.core_modules.kernel.compile.static.get_global_storage")
     @patch("ttk.core_modules.kernel.compile.static.OperatorInterface")
-    def test_switch_disabled(self, mock_oi_cls, mock_gs, mock_pc):
+    def test_switch_disabled(self, mock_oi_cls, mock_gs, mock_pc, make_kernel_case):
         mock_gs.return_value.kernel_meta = "/tmp/test_kernel_meta"
         mock_sw = MagicMock()
         mock_sw.enabled = False
@@ -66,14 +27,14 @@ class TestStaticCompilation:
 
         from ttk.core_modules.kernel.compile.static import static_compilation
 
-        case = _make_testcase()
+        case = make_kernel_case()
         result = static_compilation(case, "Cst")
         assert result.compile_result == "CST_OFF"
 
     @patch("ttk.core_modules.kernel.compile.static.process_context")
     @patch("ttk.core_modules.kernel.compile.static.get_global_storage")
     @patch("ttk.core_modules.kernel.compile.static.OperatorInterface")
-    def test_cst_dyn_invalid(self, mock_oi_cls, mock_gs, mock_pc):
+    def test_cst_dyn_invalid(self, mock_oi_cls, mock_gs, mock_pc, make_kernel_case):
         mock_gs.return_value.kernel_meta = "/tmp/test_kernel_meta"
         mock_sw = MagicMock()
         mock_sw.enabled = True
@@ -83,7 +44,7 @@ class TestStaticCompilation:
 
         from ttk.core_modules.kernel.compile.static import static_compilation
 
-        case = _make_testcase()
+        case = make_kernel_case()
         case.is_valid = False
         case.fail_reason = "DYN_INPUT_MISSING"
         result = static_compilation(case, "Cst")

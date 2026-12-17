@@ -271,29 +271,23 @@ class TestValidateDeviceCountAgainstHardware:
         InstanceBase._validate_device_count_against_hardware(inst)
         assert inst.switches.device_count == 2
 
-    def test_count_within_physical_passes(self):
-        _FakeDSMI.physical = 8
-        InstanceBase._validate_device_count_against_hardware(_hw_inst(device_count=5))
-
-    def test_no_physical_devices_skipped(self):
-        _FakeDSMI.physical = 0
-        InstanceBase._validate_device_count_against_hardware(_hw_inst(device_count=5))
-
-    def test_auto_detect_count_skipped(self):
-        _FakeDSMI.physical = 2
-        InstanceBase._validate_device_count_against_hardware(_hw_inst(device_count=-1))
-
-    def test_compile_only_skipped(self):
-        _FakeDSMI.physical = 2
-        InstanceBase._validate_device_count_against_hardware(_hw_inst(device_count=5, compile_only=True))
-
-    def test_npusim_skipped(self):
-        _FakeDSMI.physical = 2
-        InstanceBase._validate_device_count_against_hardware(_hw_inst(device_count=5, backend="npusim"))
-
-    def test_model_mode_skipped(self):
-        _FakeDSMI.physical = 2
-        InstanceBase._validate_device_count_against_hardware(_hw_inst(device_count=5, mode=MODE.ASCEND_CAMODEL))
+    @pytest.mark.parametrize(
+        ("physical", "overrides", "expected_count"),
+        [
+            (8, {"device_count": 5}, 5),
+            (0, {"device_count": 5}, 5),
+            (2, {"device_count": -1}, -1),
+            (2, {"device_count": 5, "compile_only": True}, 5),
+            (2, {"device_count": 5, "backend": "npusim"}, 5),
+            (2, {"device_count": 5, "mode": MODE.ASCEND_CAMODEL}, 5),
+        ],
+        ids=["within-physical", "no-physical-devices", "auto-detect-count", "compile-only", "npusim", "model-mode"],
+    )
+    def test_count_untouched(self, physical, overrides, expected_count):
+        _FakeDSMI.physical = physical
+        inst = _hw_inst(**overrides)
+        InstanceBase._validate_device_count_against_hardware(inst)
+        assert inst.switches.device_count == expected_count
 
     def test_dsmi_failure_skipped(self):
         class _BrokenDSMI:
@@ -305,7 +299,9 @@ class TestValidateDeviceCountAgainstHardware:
         orig = inst_mod.DSMIInterface
         inst_mod.DSMIInterface = _BrokenDSMI
         try:
-            InstanceBase._validate_device_count_against_hardware(_hw_inst(device_count=5))
+            inst = _hw_inst(device_count=5)
+            InstanceBase._validate_device_count_against_hardware(inst)
+            assert inst.switches.device_count == 5
         finally:
             inst_mod.DSMIInterface = orig
 

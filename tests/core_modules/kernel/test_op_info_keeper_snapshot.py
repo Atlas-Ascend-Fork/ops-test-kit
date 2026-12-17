@@ -39,14 +39,6 @@ def _fake_ops_info():
     }
 
 
-@pytest.fixture
-def _clean_singleton():
-    saved = dict(Singleton._instances)
-    yield
-    Singleton._instances.clear()
-    Singleton._instances.update(saved)
-
-
 @pytest.mark.usefixtures("_clean_singleton")
 def test_restore_answers_queries_from_snapshot():
     """恢复后查询全命中——不触发 _load_op_info_cfg 重扫。"""
@@ -115,8 +107,11 @@ def test_worker_bootstrap_restores_by_module_path():
         Singleton._instances.update(saved)
 
 
+@pytest.mark.usefixtures("_clean_singleton")
 def test_restore_degrades_on_empty_payload():
     """空载荷/坏载荷不抛（worker 惰性重解析兜底）。"""
+    Singleton._instances.pop(_KEY, None)
     restore_keeper_snapshot({})
     restore_keeper_snapshot(None)
     restore_keeper_snapshot({"unexpected": 1})
+    assert _KEY not in Singleton._instances

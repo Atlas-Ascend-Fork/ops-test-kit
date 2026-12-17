@@ -220,16 +220,18 @@ class TestApplySlotBatchReplacement:
         apply_slot_batch_replacement(case, 0, arr, dtype="float32", data_range=(None, None), distribution="uniform")
         assert not numpy.allclose(arr[:2], 0)
 
-    def test_none_array_noop(self):
+    def test_none_array_noop(self, caplog):
         fields = _single_axis_relation([(0, 2, 1)], [101])
-        apply_slot_batch_replacement(
-            _case(fields),
-            0,
-            None,
-            dtype="float32",
-            data_range=(None, None),
-            distribution="uniform",
-        )
+        with caplog.at_level("WARNING"):
+            apply_slot_batch_replacement(
+                _case(fields),
+                0,
+                None,
+                dtype="float32",
+                data_range=(None, None),
+                distribution="uniform",
+            )
+        assert "batch replacement" not in caplog.text
 
     def test_apply_batch_replacement_flat(self):
         fields = _single_axis_relation([(0, 2, 1)], [101])

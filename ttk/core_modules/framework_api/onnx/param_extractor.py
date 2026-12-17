@@ -134,7 +134,7 @@ def _check_onnx_opset_version() -> None:
         raise ValueError(
             f"ONNX_OPSET_VERSION_UNSUPPORTED: onnx.defs.onnx_opset_version()={opset} "
             f"exceeds the atc plugin ceiling ({ATC_MAX_OPSET}); install an onnx package "
-            f"whose opset version is <= {ATC_MAX_OPSET} (e.g. onnx 1.13.x for CANN 9.2.x), "
+            f"whose opset version is <= {ATC_MAX_OPSET} (e.g. onnx 1.13.x for CANN), "
             f"or pin the opset explicitly in the api_name (onnx.{ATC_MAX_OPSET}.<OpType>)"
         )
 

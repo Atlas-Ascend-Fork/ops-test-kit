@@ -20,14 +20,6 @@ from ttk.core_modules.kernel.instance import KernelInstance
 from ttk.core_modules.kernel.testcase import TestcaseKernel
 
 
-@pytest.fixture
-def switches():
-    sw = MagicMock()
-    sw.random_seed = None
-    with patch("ttk.core_modules.common.instance.get_global_storage", return_value=sw):
-        yield sw
-
-
 def _make_case(name="t0"):
     case = MagicMock(spec=TestcaseKernel)
     case.testcase_name = name
@@ -141,9 +133,10 @@ class TestPrepareEnvMakePrecheck:
 
     def _prepare(self, switches, monkeypatch, make_present=False, **kw):
         monkeypatch.setenv("ASCEND_OPP_PATH", "/usr/local/Ascend/opp")
+        which_calls = []
         monkeypatch.setattr(
             "ttk.core_modules.kernel.instance.shutil.which",
-            lambda _name: "/usr/bin/make" if make_present else None,
+            lambda name: which_calls.append(name) or ("/usr/bin/make" if make_present else None),
         )
         switches.mode.is_model.return_value = kw.get("is_model")
         switches.validate_only = kw.get("validate_only", False)
@@ -151,13 +144,14 @@ class TestPrepareEnvMakePrecheck:
         switches.manual_data_dirs = kw.get("manual_data_dirs")
         with patch("ttk.core_modules.kernel.instance.limit_cann_compile_jobs"):
             _make_instance(switches).prepare_env()
+        return which_calls
 
     def test_missing_make_fails_fast_with_hint(self, switches, monkeypatch):
         with pytest.raises(RuntimeError, match="apt-get install make"):
             self._prepare(switches, monkeypatch, make_present=False)
 
     def test_make_present_passes(self, switches, monkeypatch):
-        self._prepare(switches, monkeypatch, make_present=True)
+        assert self._prepare(switches, monkeypatch, make_present=True) == ["make"]
 
     @pytest.mark.parametrize(
         "kw",
@@ -169,7 +163,7 @@ class TestPrepareEnvMakePrecheck:
         ids=["model", "validate", "manual_data"],
     )
     def test_non_compile_modes_skip_check(self, switches, monkeypatch, kw):
-        self._prepare(switches, monkeypatch, make_present=False, **kw)
+        assert self._prepare(switches, monkeypatch, make_present=False, **kw) == []
 
 
 class TestHandleResult:

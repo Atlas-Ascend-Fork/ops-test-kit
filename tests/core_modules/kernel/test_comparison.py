@@ -64,16 +64,18 @@ class TestComparingPass:
         assert result.cst_precision == "1.0"
         assert result.bin_precision == "1.0"
 
-    def test_dyn_fail_means_overall_fail(self):
-        result, _ = _call_comparing(
-            [
-                ("0.5", "", False, {}),
-                ("1.0", "", True, {}),
-                ("1.0", "", True, {}),
-            ]
-        )
-        assert result.passed == "FAIL"
-        assert result.dyn_precision == "0.5"
+    @pytest.mark.parametrize(
+        ("rows", "passed", "dyn_precision"),
+        [
+            ([("0.5", "", False, {}), ("1.0", "", True, {}), ("1.0", "", True, {})], "FAIL", "0.5"),
+            ([("SUPPRESSED", "", None, {})] * 3, "SKIP", "SUPPRESSED"),
+        ],
+        ids=["dyn-fail-means-overall-fail", "all-skip-when-golden-disabled"],
+    )
+    def test_overall_verdict_from_rows(self, rows, passed, dyn_precision):
+        result, _ = _call_comparing(rows)
+        assert result.passed == passed
+        assert result.dyn_precision == dyn_precision
 
     def test_3_comparisons_made(self):
         result, mock_compare = _call_comparing(
@@ -141,37 +143,18 @@ class TestComparingPass:
 class TestComparingTriState:
     """golden Disable → SKIP；确定失败 → FAIL。"""
 
-    def test_all_skip_when_golden_disabled(self):
-        result, _ = _call_comparing(
-            [
-                ("SUPPRESSED", "", None, {}),
-                ("SUPPRESSED", "", None, {}),
-                ("SUPPRESSED", "", None, {}),
-            ]
-        )
-        assert result.passed == "SKIP"
-        assert result.dyn_precision == "SUPPRESSED"
-
-    def test_skip_plus_fail_is_fail(self):
-        result, _ = _call_comparing(
-            [
-                ("SUPPRESSED", "", None, {}),
-                ("0.5", "", False, {}),
-                ("SUPPRESSED", "", None, {}),
-            ]
-        )
-        assert result.passed == "FAIL"
-
-    def test_skip_plus_pass_is_skip(self):
-        # 模式关闭占位（True）与未比对（None）混合：本轮没有可比对的真值 → SKIP
-        result, _ = _call_comparing(
-            [
-                ("SUPPRESSED", "", None, {}),
-                ("1.0", "", True, {}),
-                ("SUPPRESSED", "", None, {}),
-            ]
-        )
-        assert result.passed == "SKIP"
+    @pytest.mark.parametrize(
+        ("rows", "expected"),
+        [
+            ([("SUPPRESSED", "", None, {}), ("0.5", "", False, {}), ("SUPPRESSED", "", None, {})], "FAIL"),
+            # 模式关闭占位（True）与未比对（None）混合：本轮没有可比对的真值 → SKIP
+            ([("SUPPRESSED", "", None, {}), ("1.0", "", True, {}), ("SUPPRESSED", "", None, {})], "SKIP"),
+        ],
+        ids=["skip-plus-fail-is-fail", "skip-plus-pass-is-skip"],
+    )
+    def test_skip_mixed_with_verdict(self, rows, expected):
+        result, _ = _call_comparing(rows)
+        assert result.passed == expected
 
 
 class TestPerfFakePass:
@@ -188,17 +171,19 @@ class TestPerfFakePass:
             bin_prof_result=KernelExecuteResult(bin_cycle),
         )
 
-    def test_operator_not_found_fails_perf(self, monkeypatch):
+    @pytest.mark.parametrize(
+        ("ctx_args", "expected"),
+        [
+            (("DYN_OPERATOR_NOT_FOUND", "DYN_OPERATOR_NOT_FOUND", "DYN_OPERATOR_NOT_FOUND"), "FAIL"),
+            ((100.5, "SUPPRESSED", "CST_OFF"), "PASS"),
+        ],
+        ids=["operator-not-found-fails-perf", "mode-off-and-suppressed-still-pass-perf"],
+    )
+    def test_profiling_result_verdict(self, monkeypatch, ctx_args, expected):
         from ttk.core_modules.kernel.compare import handle_profiling_result
 
-        ctx = self._ctx(monkeypatch, "DYN_OPERATOR_NOT_FOUND", "DYN_OPERATOR_NOT_FOUND", "DYN_OPERATOR_NOT_FOUND")
-        assert handle_profiling_result(ctx) == "FAIL"
-
-    def test_mode_off_and_suppressed_still_pass_perf(self, monkeypatch):
-        from ttk.core_modules.kernel.compare import handle_profiling_result
-
-        ctx = self._ctx(monkeypatch, 100.5, "SUPPRESSED", "CST_OFF")
-        assert handle_profiling_result(ctx) == "PASS"
+        ctx = self._ctx(monkeypatch, *ctx_args)
+        assert handle_profiling_result(ctx) == expected
 
 
 class TestRestoreOutputShape:

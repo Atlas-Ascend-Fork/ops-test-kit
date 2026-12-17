@@ -21,7 +21,6 @@ custom-callable branch that would do ``golden_func(*input_arrays)``).
 from unittest.mock import MagicMock, patch
 
 import numpy as np
-import pytest
 
 from ttk.core_modules.kernel import golden as _mod
 from ttk.core_modules.kernel.testcase import TestcaseKernel
@@ -69,29 +68,11 @@ def _make_testcase(op_name, input_shapes, input_dtypes, output_shapes, output_dt
     return case
 
 
-def _mock_switches():
-    sw = MagicMock()
-    sw.dev_plat = "Ascend910B2"
-    sw.short_soc_version = "Ascend910B"
-    sw.golden_mode = "Enable"  # not Promote → __golden_mode is a no-op
-    sw.plugin_path = None
-    sw.overflow_mode = 0
-    return sw
-
-
 def _mock_op_info(input_names):
     """OpInfoKeeper mock whose info_of() yields inputs named per ``input_names``."""
     mock = MagicMock()
     mock.return_value.info_of.return_value = {"inputs": [{"name": n} for n in input_names]}
     return mock
-
-
-@pytest.fixture(autouse=True)
-def _mock_env(monkeypatch):
-    # Avoid real ASCEND toolkit lookups during construction/validate.
-    monkeypatch.delenv("ASCEND_HOME_PATH", raising=False)
-    monkeypatch.delenv("ASCEND_TOOLKIT_HOME", raising=False)
-    monkeypatch.delenv("ASCEND_OPP_PATH", raising=False)
 
 
 @patch("ttk.core_modules.kernel.golden.OpInfoKeeper")
@@ -100,13 +81,15 @@ def _mock_env(monkeypatch):
 class TestKernelClassGoldenDispatch:
     """class-form golden (isinstance(golden_func, type)) → _invoke_class end-to-end."""
 
-    def test_dispatch_routes_class_to_invoke_class_not_callable_path(self, mock_get_plugin, mock_sw, mock_op_info):
+    def test_dispatch_routes_class_to_invoke_class_not_callable_path(
+        self, mock_get_plugin, mock_sw, mock_op_info, mock_switches
+    ):
         """A class is a ``Callable`` but MUST route to ``_invoke_class`` (not the custom-callable
         path that would do ``golden_func(*input_arrays)``). Guards the ``isinstance(type)`` check
         ordering in ``_invoke_golden``: if a class leaked to the custom branch it would be called
         as ``_NegScale(array)`` → TypeError → ``['GOLDEN_FAILURE']``."""
         mock_get_plugin.return_value = _NegScale
-        mock_sw.return_value = _mock_switches()
+        mock_sw.return_value = mock_switches()
         mock_op_info.return_value.info_of.return_value = {"inputs": [{"name": "x"}]}
 
         inp = np.array([1.0, 2.0, 3.0], dtype="float32")

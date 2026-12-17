@@ -33,7 +33,7 @@ bind -> result) that was previously uncovered for the class form.
 """
 
 from collections import OrderedDict
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -60,16 +60,6 @@ class _AclnnNegScale:
 # --------------------------------------------------------------------------- #
 # Helpers
 # --------------------------------------------------------------------------- #
-def _mock_switches():
-    sw = MagicMock()
-    sw.dev_plat = "Ascend910B2"
-    sw.short_soc_version = "Ascend910B"
-    sw.golden_mode = "Enable"  # not Promote → _golden_mode is a no-op
-    sw.plugin_path = None
-    sw.overflow_mode = 0
-    return sw
-
-
 def _make_op_api_info(tensor_names, scalar_names=()):
     """Build a real OpApiInfo: tensor names → aclTensor*, scalar names → aclScalar*.
 
@@ -100,27 +90,22 @@ def _make_testcase(api_name, tensors, attributes, scalars=None):
     return case
 
 
-@pytest.fixture(autouse=True)
-def _mock_env(monkeypatch):
-    monkeypatch.delenv("ASCEND_HOME_PATH", raising=False)
-    monkeypatch.delenv("ASCEND_TOOLKIT_HOME", raising=False)
-    monkeypatch.delenv("ASCEND_OPP_PATH", raising=False)
-
-
 @patch("ttk.core_modules.aclnn.golden.OpApiInfoKeeper")
 @patch("ttk.core_modules.aclnn.golden.get_global_storage")
 @patch("ttk.core_modules.common.plugin.resolver.get_plugin_function")
 class TestAclnnClassGoldenDispatch:
     """class-form golden (isinstance(golden_func, type)) → _invoke_class end-to-end."""
 
-    def test_partial_split_init_takes_attr_call_takes_input(self, mock_get_plugin, mock_sw, mock_op_info):
+    def test_partial_split_init_takes_attr_call_takes_input(
+        self, mock_get_plugin, mock_sw, mock_op_info, mock_switches
+    ):
         """``_AclnnNegScale(scale=3)`` instantiated; ``__call__(x)`` returns ``x*3``.
 
         ``scale`` here flows in as a *scalar* (aclnn convention), proving the
         ``_named_values`` scalar-name merge feeds ``__init__``'s keyword-only ``scale``.
         """
         mock_get_plugin.return_value = _AclnnNegScale  # → isinstance(type) branch
-        mock_sw.return_value = _mock_switches()
+        mock_sw.return_value = mock_switches()
         # OpApiInfo: one input tensor named "x", one scalar named "scale".
         mock_op_info.return_value.info_of.return_value = _make_op_api_info(tensor_names=["x"], scalar_names=["scale"])
 
@@ -134,13 +119,13 @@ class TestAclnnClassGoldenDispatch:
         np.testing.assert_array_equal(golden[0], np.array([3.0, 6.0, 9.0], dtype="float32"))
         mock_get_plugin.assert_called_once()
 
-    def test_dispatch_routes_class_not_callable_path(self, mock_get_plugin, mock_sw, mock_op_info):
+    def test_dispatch_routes_class_not_callable_path(self, mock_get_plugin, mock_sw, mock_op_info, mock_switches):
         """A class is ``Callable`` but MUST route to ``_invoke_class`` (not the custom-callable
         branch that would do ``golden_func(*args, **kwargs)`` via the param plan, which needs a
         real OpApiInfo + tensor plan). Guards the ``isinstance(type)`` ordering in
         ``_invoke_golden``: a class leaking to the custom branch would fail building the plan."""
         mock_get_plugin.return_value = _AclnnNegScale
-        mock_sw.return_value = _mock_switches()
+        mock_sw.return_value = mock_switches()
         mock_op_info.return_value.info_of.return_value = _make_op_api_info(tensor_names=["x"], scalar_names=["scale"])
 
         inp = np.array([1.0, 2.0, 3.0], dtype="float32")

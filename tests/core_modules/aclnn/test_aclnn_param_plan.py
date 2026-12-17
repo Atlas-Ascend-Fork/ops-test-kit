@@ -169,30 +169,27 @@ class TestAclnnApiParamResolverBuildArgs:
         assert args == ["T_X", 2.5]
         assert extra == {}
 
-    def test_attribute_default_fallback(self):
-        """attribute 未在 attrs 提供 → 使用 default。"""
-        info = _make_op_api_info(
-            [
-                ("x", {"type": "aclTensor*", "default": None}),
-                ("alpha", {"type": "float", "default": "1.0"}),
-            ]
-        )
-        plan = AclnnApiParamResolver("aclnnAddAlpha", info)
+    @pytest.mark.parametrize(
+        ("params", "api_name", "expected_args"),
+        [
+            (
+                [("x", {"type": "aclTensor*", "default": None}), ("alpha", {"type": "float", "default": "1.0"})],
+                "aclnnAddAlpha",
+                ["T_X", "1.0"],
+            ),
+            (
+                [("x", {"type": "aclTensor*", "default": None}), ("dtype", {"type": "aclDataType", "default": None})],
+                "aclnnCast",
+                ["T_X", None],
+            ),
+        ],
+        ids=["default-fallback", "missing-no-default"],
+    )
+    def test_attribute_value_resolution(self, params, api_name, expected_args):
+        info = _make_op_api_info(params)
+        plan = AclnnApiParamResolver(api_name, info)
         args, extra = plan.build_args(["T_X"], [], {})
-        assert args == ["T_X", "1.0"]
-        assert extra == {}
-
-    def test_attribute_missing_no_default(self):
-        """attribute 无 default 且未提供 → None。"""
-        info = _make_op_api_info(
-            [
-                ("x", {"type": "aclTensor*", "default": None}),
-                ("dtype", {"type": "aclDataType", "default": None}),
-            ]
-        )
-        plan = AclnnApiParamResolver("aclnnCast", info)
-        args, extra = plan.build_args(["T_X"], [], {})
-        assert args == ["T_X", None]
+        assert args == expected_args
         assert extra == {}
 
     def test_full_conv2d_like(self):

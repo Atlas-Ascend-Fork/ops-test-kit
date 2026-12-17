@@ -25,8 +25,10 @@ class _FakeKeeper:
 
     def __init__(self, sources):
         self.sources = sources
+        self.asked = []
 
     def impl_source_of(self, op_name):
+        self.asked.append(op_name)
         return self.sources.get(op_name)
 
 
@@ -65,9 +67,11 @@ def test_expect_impl_source_pass(monkeypatch):
     sw = MagicMock()
     sw.expect_impl_source = "vendor=acme"
     sources = {"add": {"source": "vendor", "vendor": "acme", "impl_prefix": "acme_", "impl_base_path": "/vendors/acme"}}
-    monkeypatch.setattr("ttk.core_modules.kernel.info_keeper.OpInfoKeeper", lambda: _FakeKeeper(sources))
+    keeper = _FakeKeeper(sources)
+    monkeypatch.setattr("ttk.core_modules.kernel.info_keeper.OpInfoKeeper", lambda: keeper)
     ins = _make_instance(sw, [_kernel_case("add"), _kernel_case("add")])
     ins._check_expected_impl_source()  # 不抛即通过
+    assert keeper.asked == ["add"]
 
 
 def test_expect_impl_source_mismatch_raises(monkeypatch):
@@ -118,11 +122,14 @@ def test_expect_impl_source_invalid_value(monkeypatch):
         ins._check_expected_impl_source()
 
 
-def test_expect_impl_source_unset_is_noop():
+def test_expect_impl_source_unset_is_noop(monkeypatch):
     sw = MagicMock()
     sw.expect_impl_source = None
     ins = _make_instance(sw, [_kernel_case("add")])
+    keeper = MagicMock(side_effect=AssertionError("unset expectation must not consult OpInfoKeeper"))
+    monkeypatch.setattr("ttk.core_modules.kernel.info_keeper.OpInfoKeeper", keeper)
     ins._check_expected_impl_source()  # 未配置时不做任何校验
+    assert keeper.call_count == 0
 
 
 def test_expect_impl_source_cli_argument_registered():

@@ -9,6 +9,8 @@
 # ----------------------------------------------------------------------------
 """resolve_tolerance 单元测试：dtype→standard 路由 + threshold 解析（表默认/spec override/override 优先级）。"""
 
+import pytest
+
 from ttk.core_modules.common.comparison.resolve import resolve_tolerance
 
 
@@ -322,10 +324,16 @@ def test_cli_cross_check_float64_falls_back_to_dtype_default():
     assert _tokens(resolve_tolerance(None, None, None, ["float64"], "cross_check")) == ["mix_tolerance"]
 
 
-def test_cli_cross_check_fp8_falls_back_to_spec_declaration():
-    """CLI 不适用时优先回落 Spec 声明：合法 Spec 判据保留。"""
-    spec = {"float8_e5m2": {"standard": "stat_rel_err"}}
-    assert _tokens(resolve_tolerance(spec, None, None, ["float8_e5m2"], "cross_check")) == ["stat_rel_err"]
+@pytest.mark.parametrize(
+    ("spec", "dtypes", "expected"),
+    [
+        ({"float8_e5m2": {"standard": "stat_rel_err"}}, ["float8_e5m2"], ["stat_rel_err"]),
+        ({"complex64": {"standard": "binary"}}, ["complex64"], ["binary_equal"]),
+    ],
+    ids=["fp8-keeps-spec", "complex-maps-binary-equal"],
+)
+def test_cli_cross_check_falls_back_to_spec_declaration(spec, dtypes, expected):
+    assert _tokens(resolve_tolerance(spec, None, None, dtypes, "cross_check")) == expected
 
 
 def test_cli_cross_check_mixed_outputs_per_slot_routing():
@@ -349,12 +357,6 @@ def test_cli_cross_check_int_and_quant_slots_unchanged():
         {"int8": {"standard": "quant"}}, None, None, ["int8", "int32"], "cross_check", input_dtypes=["float16"]
     )
     assert _tokens(rs) == ["quant", "binary_equal"]
-
-
-def test_cli_cross_check_mapped_category_falls_back_to_spec_declaration():
-    """complex 槽 CLI cross_check 不适用时回落 Spec 声明（binary → binary_equal）。"""
-    spec = {"complex64": {"standard": "binary"}}
-    assert _tokens(resolve_tolerance(spec, None, None, ["complex64"], "cross_check")) == ["binary_equal"]
 
 
 def test_spec_cross_check_on_fp8_still_raises():

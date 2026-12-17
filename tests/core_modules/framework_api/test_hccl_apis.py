@@ -16,16 +16,13 @@
   ——表是快照，权威源演化后表不跟即 FAIL。
 """
 
+import importlib.util
+
 import pytest
 
 from ttk.core_modules.framework_api.torch.hccl_apis import hccl_apis
 
-try:
-    import torch_npu  # noqa: F401
-
-    HAS_TORCH_NPU = True
-except Exception:
-    HAS_TORCH_NPU = False
+HAS_TORCH_NPU = importlib.util.find_spec("torch_npu") is not None
 
 # 不登记的 torch_npu 系项及其权威解析基线（torch_npu 2.9.0 实测：source=npu._schemas）
 _RETIRED_TORCH_NPU_APIS = {

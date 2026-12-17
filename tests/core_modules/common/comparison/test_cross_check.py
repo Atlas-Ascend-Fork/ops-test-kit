@@ -10,6 +10,7 @@
 """Tests for CrossCheckComparison: pass/fail/ratio/small_value/nan + safe_div."""
 
 import numpy as np
+import pytest
 
 from ttk.core_modules.common.comparison.cross_check import CrossCheckComparison, safe_div
 
@@ -342,10 +343,15 @@ def test_element_count_mismatch_fails_not_raises():
     assert r2[2] is False
 
 
-def test_empty_outputs_vs_nonempty_third_party_fails():
-    """#292：output/golden 都空而 third_party 非空 → FAIL（此前"都空→PASS"短路误通过）。"""
-    r = _make(np.ones(0, np.float32), np.ones(0, np.float32), np.ones(3, np.float32), _PARAMS).compare()
-    assert r[2] is False
+@pytest.mark.parametrize(
+    ("third", "expected"),
+    [(np.ones(3, np.float32), False), (np.ones(0, np.float32), True)],
+    ids=["nonempty-third-party-fails", "all-empty-consistent-passes"],
+)
+def test_empty_outputs_with_third_party(third, expected):
+    """#292：output/golden 都空时，third_party 非空 → FAIL（此前"都空→PASS"短路误通过）；三方全空且一致 → PASS。"""
+    r = _make(np.ones(0, np.float32), np.ones(0, np.float32), third, _PARAMS).compare()
+    assert r[2] is expected
 
 
 def test_empty_outputs_missing_third_party_golden_failure():
@@ -353,9 +359,3 @@ def test_empty_outputs_missing_third_party_golden_failure():
     r = _make(np.ones(0, np.float32), np.ones(0, np.float32), None, _PARAMS).compare()
     assert r[2] is False
     assert r[0] == "GOLDEN_FAILURE"
-
-
-def test_all_empty_consistent_still_passes():
-    """三方全空且一致 → PASS 语义保留。"""
-    r = _make(np.ones(0, np.float32), np.ones(0, np.float32), np.ones(0, np.float32), _PARAMS).compare()
-    assert r[2] is True

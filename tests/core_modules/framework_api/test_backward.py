@@ -70,30 +70,29 @@ class TestResultToNumpyFlatBackwardGate:
 
 
 class TestBackwardSuffixProtocol:
-    def test_strip_plain_suffix(self):
-        case = _make_case("torch.add.backward")
-        assert case.backward_mode is True
+    @pytest.mark.parametrize(
+        ("api_name", "backward_mode"),
+        [("torch.add.backward", True), ("torch.add", False)],
+        ids=["plain-suffix-stripped", "no-suffix-untouched"],
+    )
+    def test_backward_suffix_detection(self, api_name, backward_mode):
+        case = _make_case(api_name)
+        assert case.backward_mode is backward_mode
         assert case.api_name == "torch.add"
 
-    def test_no_suffix_untouched(self):
-        case = _make_case("torch.add")
-        assert case.backward_mode is False
-        assert case.api_name == "torch.add"
-
-    def test_parameterized_suffix_rejected(self):
-        case = _make_case("torch.add.backward(grad_tensors=...)")
+    @pytest.mark.parametrize(
+        ("api_name", "reason_fragment"),
+        [
+            ("torch.add.backward(grad_tensors=...)", "parameterized"),
+            (".backward", "unsupported backward suffix"),
+            ("torch..backward", "unsupported backward suffix"),
+        ],
+        ids=["parameterized-suffix-rejected", "empty-forward-rejected", "trailing-dot-forward-rejected"],
+    )
+    def test_invalid_backward_api_name_rejected(self, api_name, reason_fragment):
+        case = _make_case(api_name)
         assert case.is_valid is False
-        assert "parameterized" in case.fail_reason
-
-    def test_empty_forward_rejected(self):
-        case = _make_case(".backward")
-        assert case.is_valid is False
-        assert "unsupported backward suffix" in case.fail_reason
-
-    def test_trailing_dot_forward_rejected(self):
-        case = _make_case("torch..backward")
-        assert case.is_valid is False
-        assert "unsupported backward suffix" in case.fail_reason
+        assert reason_fragment in case.fail_reason
 
 
 class TestBackwardDtypeAnchor:

@@ -16,7 +16,7 @@ import random
 import pytest
 
 from ttk.core_modules.common.instance import InstanceBase
-from ttk.switches import SWITCHES, get_global_storage, set_global_storage
+from ttk.switches import SWITCHES
 
 
 class _FakeInstance(InstanceBase):
@@ -56,15 +56,6 @@ class SimpleCase:
         self.testcase_name = name
         self.op_name = "Add"
         self._csv_row_index = 0
-
-
-@pytest.fixture
-def storage():
-    prev = get_global_storage()
-    sw = SWITCHES()
-    set_global_storage(sw)
-    yield sw
-    set_global_storage(prev)
 
 
 def test_expand_rounds_one_passthrough(storage):

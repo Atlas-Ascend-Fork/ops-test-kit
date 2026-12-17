@@ -48,16 +48,6 @@ _NZ_VIEW_NUMEL = 4355
 _NZ_STORAGE_NUMEL = 7680
 
 
-def _mock_switches():
-    sw = MagicMock()
-    sw.dev_plat = "Ascend910B2"
-    sw.short_soc_version = "Ascend910B"
-    sw.golden_mode = "NPU"
-    sw.plugin_path = None
-    sw.overflow_mode = 0
-    return sw
-
-
 def _storage_numel(t):
     return t.untyped_storage().nbytes() // t.element_size()
 
@@ -68,11 +58,11 @@ def _nz_view(device="cpu"):
 
 
 @pytest.fixture(autouse=True)
-def _mock_env(monkeypatch):
+def _mock_env(monkeypatch, mock_switches):
     monkeypatch.delenv("ASCEND_HOME_PATH", raising=False)
     monkeypatch.delenv("ASCEND_TOOLKIT_HOME", raising=False)
     monkeypatch.delenv("ASCEND_OPP_PATH", raising=False)
-    monkeypatch.setattr("ttk.core_modules.aclnn.golden.get_global_storage", lambda: _mock_switches())
+    monkeypatch.setattr("ttk.core_modules.aclnn.golden.get_global_storage", lambda: mock_switches("NPU"))
     monkeypatch.setattr("ttk.core_modules.aclnn.golden.OpApiInfoKeeper", MagicMock())
 
 

@@ -18,6 +18,7 @@ cube_math_type_value / setup_cube_math_type，经 TorchAdapter.setup_device_stat
 - 4bit 归一化：golden 为 4bit dtype 时输出 uint8/宽 dtype 统一 unpack 对齐。
 """
 
+import enum
 import sys
 from types import SimpleNamespace
 
@@ -44,19 +45,21 @@ def _case(api_name="torch.matmul", attributes=None):
     return SimpleNamespace(api_name=api_name, attributes=attributes)
 
 
-def _has_torch_npu() -> bool:
-    try:
-        import torch_npu  # noqa: F401
+class _CubeMathType(enum.IntEnum):
+    KEEP_DTYPE = 0
+    USE_HF16 = 1
+    USE_FP16 = 2
+    USE_HF32 = 3
+    ALLOW_HF32 = 4
 
-        return True
-    except ImportError:
-        return False
 
-
-def _import_torch_npu():
-    import torch_npu
-
-    return torch_npu
+def _fake_torch_npu(monkeypatch):
+    """替身 torch_npu：setup_cube_math_type 只读写 npu.matmul/conv 四项与 CubeMathType。"""
+    matmul = SimpleNamespace(cube_math_type=_CubeMathType.KEEP_DTYPE, allow_hf32=False)
+    conv = SimpleNamespace(cube_math_type=_CubeMathType.KEEP_DTYPE, allow_hf32=False)
+    mod = SimpleNamespace(npu=SimpleNamespace(matmul=matmul, conv=conv, CubeMathType=_CubeMathType))
+    monkeypatch.setitem(sys.modules, "torch_npu", mod)
+    return mod
 
 
 def _missing_ml_dtypes() -> bool:
@@ -84,76 +87,72 @@ class TestSetupCubeMathType:
     def test_cpu_backend_skips_without_importing_torch_npu(self, monkeypatch):
         # sys.modules 占位 None：import torch_npu 会抛 ImportError，借此断言早退不触发导入
         monkeypatch.setitem(sys.modules, "torch_npu", None)
-        cube_math_type.setup_cube_math_type(_cpu_backend(), _case(attributes={"CubeMathType": 3}), _ctx())
+        ctx = _ctx()
+        cube_math_type.setup_cube_math_type(_cpu_backend(), _case(attributes={"CubeMathType": 3}), ctx)
+        assert ctx.storage == {}
 
     def test_tf_framework_skips_without_importing_torch_npu(self, monkeypatch):
         monkeypatch.setitem(sys.modules, "torch_npu", None)
+        ctx = _ctx()
         cube_math_type.setup_cube_math_type(
-            _npu_backend(), _case(api_name="tf.linalg.matmul", attributes={"CubeMathType": 3}), _ctx()
+            _npu_backend(), _case(api_name="tf.linalg.matmul", attributes={"CubeMathType": 3}), ctx
         )
+        assert ctx.storage == {}
 
     def test_clean_process_skips_without_importing_torch_npu(self, monkeypatch):
         # 未携带该键且前序用例未改写过：不触碰 torch_npu 进程默认（不导入）
         monkeypatch.setitem(sys.modules, "torch_npu", None)
-        cube_math_type.setup_cube_math_type(_npu_backend(), _case(attributes={}), _ctx())
+        ctx = _ctx()
+        cube_math_type.setup_cube_math_type(_npu_backend(), _case(attributes={}), ctx)
+        assert ctx.storage == {}
 
-    @pytest.mark.skipif(not _has_torch_npu(), reason="torch_npu is not installed")
-    def test_clean_process_keeps_torch_npu_state_without_key(self):
-        torch_npu = _import_torch_npu()
-        before = (
-            torch_npu.npu.matmul.cube_math_type,
-            torch_npu.npu.matmul.allow_hf32,
-            torch_npu.npu.conv.allow_hf32,
-        )
+    def test_clean_process_keeps_torch_npu_state_without_key(self, monkeypatch):
+        # 初值故意偏离基线：早退路径若误写入即可被察觉
+        fake = _fake_torch_npu(monkeypatch)
+        fake.npu.matmul.cube_math_type = _CubeMathType.USE_FP16
+        fake.npu.matmul.allow_hf32 = True
         cube_math_type.setup_cube_math_type(_npu_backend(), _case(attributes={}), _ctx())
-        after = (
-            torch_npu.npu.matmul.cube_math_type,
-            torch_npu.npu.matmul.allow_hf32,
-            torch_npu.npu.conv.allow_hf32,
-        )
-        assert after == before
+        assert fake.npu.matmul.cube_math_type == _CubeMathType.USE_FP16
+        assert fake.npu.matmul.allow_hf32 is True
 
-    @pytest.mark.skipif(not _has_torch_npu(), reason="torch_npu is not installed")
-    def test_dirty_process_resets_baseline_without_key(self):
-        torch_npu = _import_torch_npu()
+    def test_dirty_process_resets_baseline_without_key(self, monkeypatch):
+        fake = _fake_torch_npu(monkeypatch)
         npu = _npu_backend()
         ctx = _ctx()
         cube_math_type.setup_cube_math_type(npu, _case(attributes={"CubeMathType": 3}), ctx)
-        assert torch_npu.npu.matmul.cube_math_type == torch_npu.npu.CubeMathType.USE_HF32
+        assert fake.npu.matmul.cube_math_type == _CubeMathType.USE_HF32
         # 前序改写过：无键用例须复位基线，防跨用例状态泄漏
         cube_math_type.setup_cube_math_type(npu, _case(attributes={}), ctx)
-        assert torch_npu.npu.matmul.cube_math_type == torch_npu.npu.CubeMathType.KEEP_DTYPE
-        assert torch_npu.npu.matmul.allow_hf32 is False
-        assert torch_npu.npu.conv.allow_hf32 is False
+        assert fake.npu.matmul.cube_math_type == _CubeMathType.KEEP_DTYPE
+        assert fake.npu.matmul.allow_hf32 is False
+        assert fake.npu.conv.allow_hf32 is False
 
-    @pytest.mark.skipif(not _has_torch_npu(), reason="torch_npu is not installed")
-    def test_apply_and_reset(self):
-        torch_npu = _import_torch_npu()
+    def test_apply_and_reset(self, monkeypatch):
+        fake = _fake_torch_npu(monkeypatch)
         npu = _npu_backend()
         ctx = _ctx()
 
         cube_math_type.setup_cube_math_type(npu, _case(attributes={"CubeMathType": 3}), ctx)
-        assert torch_npu.npu.matmul.cube_math_type == torch_npu.npu.CubeMathType.USE_HF32
-        assert torch_npu.npu.matmul.allow_hf32 is True
-        assert torch_npu.npu.conv.allow_hf32 is True
+        assert fake.npu.matmul.cube_math_type == _CubeMathType.USE_HF32
+        assert fake.npu.matmul.allow_hf32 is True
+        assert fake.npu.conv.allow_hf32 is True
 
         # 值 2：USE_FP16，allow_hf32 不额外置位
         cube_math_type.setup_cube_math_type(npu, _case(attributes={"CubeMathType": "2"}), ctx)
-        assert torch_npu.npu.matmul.cube_math_type == torch_npu.npu.CubeMathType.USE_FP16
-        assert torch_npu.npu.matmul.allow_hf32 is False
+        assert fake.npu.matmul.cube_math_type == _CubeMathType.USE_FP16
+        assert fake.npu.matmul.allow_hf32 is False
 
         # 同进程前序已改写（ctx 标记）：无属性用例复位基线，无跨用例泄漏
         cube_math_type.setup_cube_math_type(npu, _case(attributes={}), ctx)
-        assert torch_npu.npu.matmul.cube_math_type == torch_npu.npu.CubeMathType.KEEP_DTYPE
-        assert torch_npu.npu.matmul.allow_hf32 is False
-        assert torch_npu.npu.conv.allow_hf32 is False
+        assert fake.npu.matmul.cube_math_type == _CubeMathType.KEEP_DTYPE
+        assert fake.npu.matmul.allow_hf32 is False
+        assert fake.npu.conv.allow_hf32 is False
 
-    @pytest.mark.skipif(not _has_torch_npu(), reason="torch_npu is not installed")
-    def test_invalid_value_warns_and_keeps_baseline(self, caplog):
-        torch_npu = _import_torch_npu()
+    def test_invalid_value_warns_and_keeps_baseline(self, monkeypatch, caplog):
+        fake = _fake_torch_npu(monkeypatch)
         with caplog.at_level("WARNING"):
             cube_math_type.setup_cube_math_type(_npu_backend(), _case(attributes={"CubeMathType": 99}), _ctx())
-        assert torch_npu.npu.matmul.cube_math_type == torch_npu.npu.CubeMathType.KEEP_DTYPE
+        assert fake.npu.matmul.cube_math_type == _CubeMathType.KEEP_DTYPE
         assert "CubeMathType" in caplog.text
 
 

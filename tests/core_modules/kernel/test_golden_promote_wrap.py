@@ -27,7 +27,6 @@ simpler to construct than bfloat16; the promote path under test is identical.
 from unittest.mock import MagicMock, patch
 
 import numpy as np
-import pytest
 
 from ttk.core_modules.kernel import golden as _mod
 from ttk.core_modules.kernel.testcase import TestcaseKernel
@@ -88,13 +87,6 @@ def _mock_switches_promote():
     sw.plugin_path = None
     sw.overflow_mode = 0
     return sw
-
-
-@pytest.fixture(autouse=True)
-def _mock_env(monkeypatch):
-    monkeypatch.delenv("ASCEND_HOME_PATH", raising=False)
-    monkeypatch.delenv("ASCEND_TOOLKIT_HOME", raising=False)
-    monkeypatch.delenv("ASCEND_OPP_PATH", raising=False)
 
 
 @patch("ttk.core_modules.kernel.golden.OpInfoKeeper")

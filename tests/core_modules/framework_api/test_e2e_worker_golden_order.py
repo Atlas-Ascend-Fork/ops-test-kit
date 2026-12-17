@@ -27,7 +27,6 @@ from ttk.core_modules.common.dump import DumpConfig
 from ttk.core_modules.framework_api import worker as e2e_worker
 from ttk.core_modules.framework_api.result import FrameworkApiReturnStructure
 from ttk.core_modules.framework_api.testcase import TestcaseE2e
-from ttk.switches import SWITCHES
 
 
 def _process_context():
@@ -53,16 +52,6 @@ def _e2e_case(name, first_view_shape=(2,)):
     case._pure_output_indexes = [1]
     case._param_plan_cache = object()
     return case
-
-
-def _switches():
-    switches = SWITCHES()
-    switches.dump_config = DumpConfig()
-    switches.no_prof = False
-    switches.manual_data_dirs = ()
-    switches.cst_switches.enabled = False
-    switches.dyn_switches.enabled = False
-    return switches
 
 
 class _NoOpAdapter:
@@ -117,9 +106,9 @@ def _apply_common_stubs(monkeypatch, switches, inputs, result):
     return generate
 
 
-def test_golden_generated_before_execution(monkeypatch):
+def test_golden_generated_before_execution(monkeypatch, make_e2e_switches):
     """单卡路径：golden 生成先于设备执行，比对消费同一份 golden。"""
-    switches = _switches()
+    switches = make_e2e_switches()
     inputs = [np.ones(2, np.float32), np.zeros(2, np.float32)]
     result = [np.array([3.0, 4.0], np.float32)]
     golden = [np.array([3.0, 4.0], np.float32)]
@@ -151,9 +140,9 @@ def test_golden_generated_before_execution(monkeypatch):
     np.testing.assert_array_equal(compared["golden"][0], golden[0])
 
 
-def test_golden_failure_placeholder_does_not_block_execution(monkeypatch):
+def test_golden_failure_placeholder_does_not_block_execution(monkeypatch, make_e2e_switches):
     """golden 生成失败 → 占位落行，执行照常进行。"""
-    switches = _switches()
+    switches = make_e2e_switches()
     inputs = [np.ones(2, np.float32), np.zeros(2, np.float32)]
     result = [np.array([3.0, 4.0], np.float32)]
     _apply_common_stubs(monkeypatch, switches, inputs, result)
@@ -178,9 +167,9 @@ def test_golden_failure_placeholder_does_not_block_execution(monkeypatch):
     assert compared["golden"] == ["GOLDEN_FAILURE"]
 
 
-def test_no_prof_skips_device_but_collects_xpu(monkeypatch):
+def test_no_prof_skips_device_but_collects_xpu(monkeypatch, make_e2e_switches):
     """--no-prof --dump xpu 不上板，但仍采集远端输出。"""
-    switches = _switches()
+    switches = make_e2e_switches()
     switches.no_prof = True
     switches.dump_config = DumpConfig.from_cli("xpu")
     inputs = [np.ones(2, np.float32), np.zeros(2, np.float32)]
@@ -227,9 +216,9 @@ def _stub_manual_case(monkeypatch, manual_case):
     monkeypatch.setattr(e2e_worker, "resolve_manual_case", lambda *a, **k: manual_case)
 
 
-def test_static_replay_golden_loaded_once_before_execution(monkeypatch):
+def test_static_replay_golden_loaded_once_before_execution(monkeypatch, make_e2e_switches):
     """声明输出 shape 已知 → 执行前静态装载一次，不再重装载。"""
-    switches = _switches()
+    switches = make_e2e_switches()
     switches.manual_data_dirs = ("replay",)
     inputs = [np.ones(2, np.float32), np.zeros(2, np.float32)]
     result = [np.array([3.0, 4.0], np.float32)]
@@ -259,13 +248,13 @@ def test_static_replay_golden_loaded_once_before_execution(monkeypatch):
     assert order == ["execute"]
 
 
-def test_dynamic_case_loads_replay_golden_statically(monkeypatch):
+def test_dynamic_case_loads_replay_golden_statically(monkeypatch, make_e2e_switches):
     """动态 shape 用例（-1 槽）→ replay golden 与静态用例一致，执行前按 CSV 声明装载。
 
     动态只作用于输入槽（-1 输出被 DYN_SHAPE_ON_OUTPUT_SLOT 校验拒绝），输出 shape
     CSV 静态声明；装载不依赖执行。声明与实际偏离的边缘场景由静态失败落回 deferred。
     """
-    switches = _switches()
+    switches = make_e2e_switches()
     switches.manual_data_dirs = ("replay",)
     inputs = [np.ones(2, np.float32), np.zeros(2, np.float32)]
     result = [np.array([3.0, 4.0], np.float32)]
@@ -299,9 +288,9 @@ def test_dynamic_case_loads_replay_golden_statically(monkeypatch):
     np.testing.assert_array_equal(compared["golden"][0], golden[0])
 
 
-def test_static_load_failure_fails_case(monkeypatch):
+def test_static_load_failure_fails_case(monkeypatch, make_e2e_switches):
     """静态装载失败（数据损坏等）→ 直接 FAIL 行，不再 defer 重试。"""
-    switches = _switches()
+    switches = make_e2e_switches()
     switches.manual_data_dirs = ("replay",)
     inputs = [np.ones(2, np.float32), np.zeros(2, np.float32)]
     result = [np.array([3.0, 4.0], np.float32)]

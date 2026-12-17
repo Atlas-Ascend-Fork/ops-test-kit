@@ -230,25 +230,26 @@ class TestApplyDescribeE2e:
         assert case.is_valid is False
         assert case.fail_reason.startswith("DESCRIBE_FAILED")
 
-    def test_describe_non_dict_invalidates(self, tmp_path):
-        _write_spec(
-            tmp_path,
-            body='__spec__ = {"describe_op": "ListSpec"}\n\nclass ListSpec:\n    @staticmethod\n    def describe(params):\n        return [1, 2]\n',
-        )
+    @pytest.mark.parametrize(
+        ("body", "reason"),
+        [
+            (
+                '__spec__ = {"describe_op": "ListSpec"}\n\nclass ListSpec:\n    @staticmethod\n    def describe(params):\n        return [1, 2]\n',
+                "DESCRIBE_RESULT_NOT_DICT",
+            ),
+            (
+                '__spec__ = {"describe_op": "NoShapesSpec"}\n\nclass NoShapesSpec:\n    @staticmethod\n    def describe(params):\n        return {"dtypes": ("float32",)}\n',
+                "DESCRIBE_MISSING_SHAPES",
+            ),
+        ],
+        ids=["non-dict-result", "missing-shapes-key"],
+    )
+    def test_invalid_describe_result_invalidates(self, tmp_path, body, reason):
+        _write_spec(tmp_path, body=body)
         case = _e2e_case()
         case._apply_describe_shapes()
         assert case.is_valid is False
-        assert case.fail_reason == "DESCRIBE_RESULT_NOT_DICT"
-
-    def test_missing_shapes_key_invalidates(self, tmp_path):
-        _write_spec(
-            tmp_path,
-            body='__spec__ = {"describe_op": "NoShapesSpec"}\n\nclass NoShapesSpec:\n    @staticmethod\n    def describe(params):\n        return {"dtypes": ("float32",)}\n',
-        )
-        case = _e2e_case()
-        case._apply_describe_shapes()
-        assert case.is_valid is False
-        assert case.fail_reason == "DESCRIBE_MISSING_SHAPES"
+        assert case.fail_reason == reason
 
 
 class TestApplyDescribeKernel:

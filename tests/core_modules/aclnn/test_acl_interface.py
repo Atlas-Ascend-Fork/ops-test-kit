@@ -67,11 +67,14 @@ def _noop():
 
 
 def test_parse_error_accepts_repeat_initialization():
-    AclInterface.parse_error(
-        ACL_ERROR_REPEAT_INITIALIZE,
-        "aclInit",
-        "runtime already initialized by a custom input callback",
-        accepted_errors=(ACL_ERROR_REPEAT_INITIALIZE,),
+    assert (
+        AclInterface.parse_error(
+            ACL_ERROR_REPEAT_INITIALIZE,
+            "aclInit",
+            "runtime already initialized by a custom input callback",
+            accepted_errors=(ACL_ERROR_REPEAT_INITIALIZE,),
+        )
+        is None
     )
 
 
@@ -328,9 +331,24 @@ class TestCloneForThread:
     def test_rts_clone_reset_is_noop(self):
         """RTS 克隆 reset 为空操作（skip_teardown）——线程 __del__ 不会 rtDeviceReset。
 
-        rtsdll 置 None：若 reset 未被 skip_teardown 拦截，api_call 会在此炸出，
-        测试即失败。
+        rtsdll 换成记录型替身：reset / __del__ 之后不得有任何 RTS API 被触碰。
         """
-        clone = self._fake_rts().clone_for_thread(2)
+        dll_calls = []
+
+        class _RecordingDll:
+            def __getattr__(self, name):
+                def api(*args):
+                    dll_calls.append(name)
+                    return 0
+
+                return api
+
+        main = self._fake_rts()
+        main.rtsdll = _RecordingDll()
+        main.device_id = None
+        clone = main.clone_for_thread(2)
         clone.reset()
         clone.__del__()
+        assert clone.skip_teardown is True
+        assert clone.device_id == 2
+        assert dll_calls == []

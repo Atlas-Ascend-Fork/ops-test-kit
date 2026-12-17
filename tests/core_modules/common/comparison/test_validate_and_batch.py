@@ -65,17 +65,18 @@ class TestValidateOutputs:
             assert verdict.per_output == [(token, False)], token
             assert token not in PLACEHOLDER_PASS, token
 
-    def test_unknown_string_fails(self):
-        verdict = validate_outputs([np.ones(2)], ["SOMETHING_ELSE"])
-        assert verdict.per_output == [("SOMETHING_ELSE", False)]
+    @pytest.mark.parametrize(
+        ("golden", "expected"),
+        [(["SOMETHING_ELSE"], [("SOMETHING_ELSE", False)]), ([None], [("SUPPRESSED", True)])],
+        ids=["unknown-string-fails", "golden-none-suppressed"],
+    )
+    def test_single_output_verdict(self, golden, expected):
+        verdict = validate_outputs([np.ones(2)], golden)
+        assert verdict.per_output == expected
 
     def test_output_none_fails(self):
         verdict = validate_outputs([None], [np.ones(2)])
         assert verdict.per_output == [("NO_OUTPUT", False)]
-
-    def test_golden_none_suppressed(self):
-        verdict = validate_outputs([np.ones(2)], [None])
-        assert verdict.per_output == [("SUPPRESSED", True)]
 
     def test_third_party_count_mismatch(self):
         verdict = validate_outputs([np.ones(2), np.ones(2)], [np.ones(2), np.ones(2)], third_parties=[np.ones(2)])

@@ -18,7 +18,6 @@ import numpy as np
 import pytest
 
 import ttk.core_modules.kernel.compile.compiler as _tbe_mod
-from ttk.core_modules.kernel.testcase import TestcaseKernel
 
 _real_opc = _tbe_mod.Opc
 _tbe_mod.Opc = MagicMock
@@ -33,37 +32,6 @@ from ttk.core_modules.kernel.operator.op_interface import (  # noqa: E402, I001
 # 恢复真实 Opc：op_interface 已在上方导入时绑定了 mock，但 tbe_interface 模块属性
 # 不能永久污染——后续其他测试文件延迟导入 Opc 时仍应拿到真实类。
 _tbe_mod.Opc = _real_opc
-
-
-def _make_testcase(
-    op_name="Add",
-    input_shapes=((8,), (8,)),
-    input_dtypes=("float16", "float16"),
-    output_shapes=((8,),),
-    output_dtypes=("float16",),
-    **kwargs,
-):
-    """构造一个填好默认字段的 TestcaseKernel，便于各用例快速定制。"""
-    case = TestcaseKernel()
-    case.testcase_name = f"test_{op_name or 'None'}"
-    case.op_name = op_name
-    case.input_shapes = input_shapes
-    case.input_dtypes = input_dtypes
-    case.output_shapes = output_shapes
-    case.output_dtypes = output_dtypes
-    case.input_ori_shapes = kwargs.pop("input_ori_shapes", input_shapes)
-    case.output_ori_shapes = kwargs.pop("output_ori_shapes", output_shapes)
-    case.attributes = kwargs.pop("attributes", {})
-    n_in = len(input_shapes)
-    n_out = len(output_shapes or ())
-    case.input_formats = kwargs.pop("input_formats", ("ND",) * n_in)
-    case.input_ori_formats = kwargs.pop("input_ori_formats", ("ND",) * n_in)
-    case.output_formats = kwargs.pop("output_formats", ("ND",) * n_out)
-    case.output_ori_formats = kwargs.pop("output_ori_formats", ("ND",) * n_out)
-    case.input_data_ranges = kwargs.pop("input_data_ranges", (None,) * n_in)
-    for k, v in kwargs.items():
-        setattr(case, k, v)
-    return case
 
 
 def _mock_opc():
@@ -82,14 +50,6 @@ def _mock_opc():
     opc.get_compile_info.return_value = {}
     opc.get_tiling_op_type.return_value = "Add"
     return opc
-
-
-@pytest.fixture(autouse=True)
-def _mock_env(monkeypatch):
-    """清掉可能干扰编译的 CANN 环境变量，保证用例隔离。"""
-    monkeypatch.delenv("ASCEND_HOME_PATH", raising=False)
-    monkeypatch.delenv("ASCEND_TOOLKIT_HOME", raising=False)
-    monkeypatch.delenv("ASCEND_OPP_PATH", raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -255,11 +215,12 @@ class TestAddPrivateAttrToOpInfo:
     def test_no_private_attrs(self):
         op_info = MagicMock(spec=[])
         OperatorInterface.add_private_attr_to_op_info((), {}, op_info)
+        assert not hasattr(op_info, "private_attrs")
 
     def test_with_private_attrs(self):
         op_info = MagicMock()
         OperatorInterface.add_private_attr_to_op_info(({"name": "axis"}, {"name": "scale"}), {"@scale": 0.5}, op_info)
-        op_info.private_attrs = {"name": "scale"}
+        assert op_info.private_attrs == {"name": "scale"}
 
 
 class TestConstructCompileContextOpInfo:
@@ -400,11 +361,11 @@ class TestCompileOp:
 class TestSetCommonCompileContext:
     """set_common_compile_context 写入 master_pid 等公共编译附加项。"""
 
-    def test_basic(self, mock_singleton):
+    def test_basic(self, mock_singleton, make_kernel_case):
         oi = mock_singleton
         cxt = MagicMock()
         cxt.get_op_mode.return_value = "dynamic"
-        case = _make_testcase()
+        case = make_kernel_case()
         case.kb_pid = 42
         with patch("ttk.core_modules.kernel.operator.op_interface.OpInfoKeeper") as m:
             m.return_value.op_type_of.return_value = "AddOp"
@@ -415,13 +376,13 @@ class TestSetCommonCompileContext:
 class TestSetDynamicCompileContext:
     """set_dynamic_compile_context 在静态模式下装配输入信息。"""
 
-    def test_static_mode(self, mock_singleton):
+    def test_static_mode(self, mock_singleton, make_kernel_case):
         oi = mock_singleton
         cxt = MagicMock()
         cxt.get_op_mode.return_value = "static"
         mock_op_info = MagicMock()
         cxt.get_op_info.return_value = [MagicMock(), mock_op_info]
-        case = _make_testcase(attributes={"axis": 1})
+        case = make_kernel_case(attributes={"axis": 1})
         dyn_params = ({"shape": (-1,)},) * 3
         with patch.object(oi, "set_common_compile_context"), patch(
             "ttk.core_modules.kernel.operator.op_interface.OpInfoKeeper"
@@ -434,24 +395,24 @@ class TestSetDynamicCompileContext:
 class TestGetDynOperator:
     """get_dyn_operator 找不到动态算子函数时返回 None。"""
 
-    def test_not_found(self, mock_singleton):
+    def test_not_found(self, mock_singleton, make_kernel_case):
         oi = mock_singleton
         with patch("ttk.core_modules.kernel.operator.op_interface.OpInfoKeeper") as m:
             m.return_value.get_operator_function.return_value = None
-            assert oi.get_dyn_operator(_make_testcase()) is None
+            assert oi.get_dyn_operator(make_kernel_case()) is None
 
 
 class TestCompileDynamicShape:
     """compile_dynamic_shape 在算子缺失时返回 None，命中时走通编译流程。"""
 
-    def test_operator_not_found(self, mock_singleton):
+    def test_operator_not_found(self, mock_singleton, make_kernel_case):
         oi = mock_singleton
         with patch.object(oi, "get_dyn_operator", return_value=None):
-            assert oi.compile_dynamic_shape((), _make_testcase(), "k") is None
+            assert oi.compile_dynamic_shape((), make_kernel_case(), "k") is None
 
-    def test_compile_success(self, mock_singleton):
+    def test_compile_success(self, mock_singleton, make_kernel_case):
         oi = mock_singleton
-        case = _make_testcase()
+        case = make_kernel_case()
         mock_gs = MagicMock(auto_switch=False, kernel_compile_options=[], macros=[])
         dyn_params = (
             {"shape": (-1,), "dtype": "float16"},
@@ -497,14 +458,14 @@ class TestPrepareOperatorParametersConst:
                     return oi.prepare_operator_parameters_const(case)
             return oi.prepare_operator_parameters_const(case)
 
-    def test_operator_not_found(self, mock_singleton):
+    def test_operator_not_found(self, mock_singleton, make_kernel_case):
         oi = mock_singleton
         with patch.object(oi, "get_dyn_operator", return_value=None), pytest.raises(OperatorNotFoundError):
-            oi.prepare_operator_parameters_const(_make_testcase())
+            oi.prepare_operator_parameters_const(make_kernel_case())
 
-    def test_normal_inputs_no_output(self, mock_singleton):
+    def test_normal_inputs_no_output(self, mock_singleton, make_kernel_case):
         oi = mock_singleton
-        case = _make_testcase(
+        case = make_kernel_case(
             input_shapes=((3, 4), (5, 6)),
             output_shapes=((3, 6),),
         )
@@ -523,9 +484,9 @@ class TestPrepareOperatorParametersConst:
             ((0,), (0,)),  # 空张量不受影响
         ],
     )
-    def test_normal_inputs_with_output(self, mock_singleton, in_shape, expected):
+    def test_normal_inputs_with_output(self, mock_singleton, in_shape, expected, make_kernel_case):
         oi = mock_singleton
-        case = _make_testcase(
+        case = make_kernel_case(
             input_shapes=(in_shape, in_shape),
             output_shapes=(in_shape,),
         )
@@ -537,29 +498,29 @@ class TestPrepareOperatorParametersConst:
         assert opt[0]["ori_shape"] == expected
         assert opt[0]["dtype"] == "float16"
 
-    def test_none_input(self, mock_singleton):
+    def test_none_input(self, mock_singleton, make_kernel_case):
         oi = mock_singleton
-        case = _make_testcase(input_shapes=(None, (3, 4)))
+        case = make_kernel_case(input_shapes=(None, (3, 4)))
         ipt, opt = self._run(oi, case, op_output_defined=False)
         assert ipt[0] is None
         assert ipt[1]["shape"] == (3, 4)
 
-    def test_const_input(self, mock_singleton):
+    def test_const_input(self, mock_singleton, make_kernel_case):
         oi = mock_singleton
         op_info = {
             "inputs": [{"name": "x"}, {"name": "y", "valueDepend": "required"}],
             "outputs": [{"name": "z"}],
         }
-        case = _make_testcase(input_shapes=((3, 4), (2,)), attributes={"y": [1, 2]})
+        case = make_kernel_case(input_shapes=((3, 4), (2,)), attributes={"y": [1, 2]})
         ipt, opt = self._run(oi, case, op_info=op_info, op_output_defined=False, param_transform={"y": [1, 2]})
         assert "const_value" in ipt[1]
         assert ipt[1]["name"] == "y"
         assert ipt[1]["dtype"] == "float16"
         assert ipt[0]["shape"] == (3, 4)
 
-    def test_tl_input(self, mock_singleton):
+    def test_tl_input(self, mock_singleton, make_kernel_case):
         oi = mock_singleton
-        case = _make_testcase(
+        case = make_kernel_case(
             input_shapes=(((3, 4), (5, 6)), (7, 8)),
             input_dtypes=(("float16", "float16"), "float16"),
             output_shapes=((7, 6),),
@@ -573,9 +534,9 @@ class TestPrepareOperatorParametersConst:
         assert ipt[0][1]["dtype"] == "float16"
         assert ipt[1]["shape"] == (7, 8)
 
-    def test_tl_output(self, mock_singleton):
+    def test_tl_output(self, mock_singleton, make_kernel_case):
         oi = mock_singleton
-        case = _make_testcase(
+        case = make_kernel_case(
             input_shapes=((3, 4),),
             input_dtypes=("float16",),
             output_shapes=(((2, 3), ()),),
@@ -587,13 +548,13 @@ class TestPrepareOperatorParametersConst:
         assert opt[0][0]["shape"] == (2, 3)
         assert opt[0][1]["shape"] == ()  # TensorList 嵌套 rank-0 原样保留
 
-    def test_const_plus_tl_mixed(self, mock_singleton):
+    def test_const_plus_tl_mixed(self, mock_singleton, make_kernel_case):
         oi = mock_singleton
         op_info = {
             "inputs": [{"name": "x", "valueDepend": "required"}, {"name": "y"}, {"name": "z"}],
             "outputs": [{"name": "out"}],
         }
-        case = _make_testcase(
+        case = make_kernel_case(
             input_shapes=((2, 3), ((3, 4), (5, 6)), (7, 8)),
             input_dtypes=("float16", ("float16", "float16"), "float16"),
             output_shapes=((7, 6),),
@@ -618,9 +579,9 @@ class TestPrepareOperatorParametersConst:
         # pos2: non-const normal
         assert ipt[2]["shape"] == (7, 8)
 
-    def test_tl_input_and_tl_output(self, mock_singleton):
+    def test_tl_input_and_tl_output(self, mock_singleton, make_kernel_case):
         oi = mock_singleton
-        case = _make_testcase(
+        case = make_kernel_case(
             input_shapes=(((3, 4), (5, 6)), (7, 8)),
             input_dtypes=(("float16", "float16"), "float16"),
             output_shapes=(((2, 3), (4, 5)),),
@@ -638,9 +599,9 @@ class TestPrepareOperatorParametersConst:
 class TestPrepareTilingParams:
     """prepare_tiling_params 装配输入/输出/属性三元组（属性为空）。"""
 
-    def test_basic(self, mock_singleton):
+    def test_basic(self, mock_singleton, make_kernel_case):
         oi = mock_singleton
-        case = _make_testcase()
+        case = make_kernel_case()
         with patch.object(OperatorInterface, "construct_optiling_attrs", return_value=()), patch.object(
             oi,
             "prepare_operator_parameters_const",
@@ -661,7 +622,7 @@ class TestCallConstOpTiling:
             (RuntimeError("undefined symbol in foo"), "undefined symbol"),
         ],
     )
-    def test_call_const_op_tiling(self, mock_singleton, tiling_side_effect, expected):
+    def test_call_const_op_tiling(self, mock_singleton, tiling_side_effect, expected, make_kernel_case):
         oi = mock_singleton
         mock_cr = MagicMock(tiling_op_type="Add", compile_info={})
         if isinstance(tiling_side_effect, Exception):
@@ -675,11 +636,11 @@ class TestCallConstOpTiling:
             "ttk.core_modules.kernel.operator.op_interface.adapter_before_tiling"
         ), patch("os.path.expanduser", return_value="/tmp/plog"), patch("glob.glob", return_value=[]):
             if expected is None:
-                result = oi.call_const_op_tiling(mock_cr, _make_testcase())
+                result = oi.call_const_op_tiling(mock_cr, make_kernel_case())
                 assert "tiling_time" in result
             else:
                 with pytest.raises(RuntimeError, match=expected):
-                    oi.call_const_op_tiling(mock_cr, _make_testcase())
+                    oi.call_const_op_tiling(mock_cr, make_kernel_case())
 
 
 class TestAdapterBeforeTiling:
@@ -693,10 +654,10 @@ class TestAdapterBeforeTiling:
             (["Conv2D"], {"groups": 1}, [None, {"format": "NCHW", "shape": (16, 3, 3, 3)}], True),
         ],
     )
-    def test_adapter_before_tiling(self, op_type_list, attributes, fi, expect_transform):
+    def test_adapter_before_tiling(self, op_type_list, attributes, fi, expect_transform, make_kernel_case):
         from ttk.core_modules.kernel.operator.op_interface import adapter_before_tiling
 
-        case = _make_testcase(attributes=attributes)
+        case = make_kernel_case(attributes=attributes)
         cr = MagicMock(compile_info={"tiling_type": "binary", "op_type_list": op_type_list})
         fo = [None] if fi else ()
         adapter_before_tiling(case, cr, fi, fo)
@@ -718,8 +679,8 @@ def _validate(case, op_info=_DEFAULT_OP_INFO):
 
 
 class TestPrepareOperatorParameters:
-    def test_dyn_mode(self):
-        case = _make_testcase()
+    def test_dyn_mode(self, make_kernel_case):
+        case = make_kernel_case()
         _validate(case)
         with patch("ttk.core_modules.kernel.operator.op_interface.OpInfoKeeper") as mock_oi:
             mock_oi.return_value.op_output_defined.return_value = True
@@ -727,8 +688,8 @@ class TestPrepareOperatorParameters:
         assert len(ipt) == 2
         assert ipt[0]["shape"] == (-1,)
 
-    def test_bin_mode(self):
-        case = _make_testcase()
+    def test_bin_mode(self, make_kernel_case):
+        case = make_kernel_case()
         _validate(case)
         with patch("ttk.core_modules.kernel.operator.op_interface.OpInfoKeeper") as mock_oi, patch(
             "ttk.core_modules.kernel.info_keeper.OpInfoKeeper"
@@ -738,13 +699,13 @@ class TestPrepareOperatorParameters:
             ipt, opt = OperatorInterface.prepare_operator_parameters(case, "bin")
         assert len(ipt) == 2
 
-    def test_unsupported_mode_raises(self):
-        case = _make_testcase()
+    def test_unsupported_mode_raises(self, make_kernel_case):
+        case = make_kernel_case()
         with pytest.raises(RuntimeError, match="not supported"):
             OperatorInterface.prepare_operator_parameters(case, "invalid")
 
-    def test_op_output_not_defined(self):
-        case = _make_testcase()
+    def test_op_output_not_defined(self, make_kernel_case):
+        case = make_kernel_case()
         _validate(case)
         with patch("ttk.core_modules.kernel.operator.op_interface.OpInfoKeeper") as mock_oi:
             mock_oi.return_value.op_output_defined.return_value = False
@@ -807,21 +768,21 @@ class TestPrintFuncParams:
 
 
 class TestAddCompileInfoToOpContext:
-    def test_dict_context(self):
+    def test_dict_context(self, make_kernel_case):
         cxt = {}
-        case = _make_testcase()
+        case = make_kernel_case()
         case.core_type = "AiCore"
         OperatorInterface.add_compile_info_to_op_context(cxt, case)
         assert cxt["_sgt_cube_vector_core_type"] == "AiCore"
 
-    def test_dict_context_with_hash_param(self):
+    def test_dict_context_with_hash_param(self, make_kernel_case):
         cxt = {}
-        case = _make_testcase(attributes={"#custom_key": "value"})
+        case = make_kernel_case(attributes={"#custom_key": "value"})
         OperatorInterface.add_compile_info_to_op_context(cxt, case)
         assert cxt["custom_key"] == "value"
 
-    def test_object_context(self):
+    def test_object_context(self, make_kernel_case):
         cxt = MagicMock()
-        case = _make_testcase(attributes={"#custom_key": "value"})
+        case = make_kernel_case(attributes={"#custom_key": "value"})
         OperatorInterface.add_compile_info_to_op_context(cxt, case)
         cxt.add_compile_info.assert_called()

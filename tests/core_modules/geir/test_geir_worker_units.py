@@ -38,13 +38,16 @@ class TestCoreLimitOptions:
         opts = _core_limit_options(None)
         assert opts == {"ge.aicoreNum": "", "ge.vectorcoreNum": ""}
 
-    def test_ai_only(self):
-        opts = _core_limit_options((2, None))
-        assert opts == {"ge.aicoreNum": "2", "ge.vectorcoreNum": ""}
-
-    def test_ai_and_vector(self):
-        opts = _core_limit_options((2, 32))
-        assert opts == {"ge.aicoreNum": "2", "ge.vectorcoreNum": "32"}
+    @pytest.mark.parametrize(
+        ("limit", "expected"),
+        [
+            ((2, None), {"ge.aicoreNum": "2", "ge.vectorcoreNum": ""}),
+            ((2, 32), {"ge.aicoreNum": "2", "ge.vectorcoreNum": "32"}),
+        ],
+        ids=["ai-only", "ai-and-vector"],
+    )
+    def test_core_limit_options(self, limit, expected):
+        assert _core_limit_options(limit) == expected
 
 
 class TestKeeperSnapshotInjection:
@@ -460,10 +463,14 @@ class TestReconcileInputs:
             geir_worker._reconcile_inputs(self._case(slots, arrays))
         assert not [r for r in caplog.records if r.levelno == logging.WARNING]
 
-    def test_empty_slots_noop(self):
+    def test_empty_slots_noop(self, monkeypatch):
+        reconcile = mock.MagicMock(side_effect=AssertionError("empty slots must not be reconciled"))
+        monkeypatch.setattr(geir_worker, "values_match_slots", reconcile)
+        monkeypatch.setattr(geir_worker, "_reconcile_input_bytes", reconcile)
         geir_worker._reconcile_inputs(self._case((), []))
+        assert reconcile.call_count == 0
 
-    def test_materialization_failure_skips_reconcile(self):
+    def test_materialization_failure_skips_reconcile(self, monkeypatch):
         class _Broken:
             testcase_name = "tc"
             op_name = "Add"
@@ -473,7 +480,11 @@ class TestReconcileInputs:
             def input_tensor_slots(self):
                 raise RuntimeError("boom")
 
+        reconcile = mock.MagicMock(side_effect=AssertionError("unmaterializable slots must not be reconciled"))
+        monkeypatch.setattr(geir_worker, "values_match_slots", reconcile)
+        monkeypatch.setattr(geir_worker, "_reconcile_input_bytes", reconcile)
         geir_worker._reconcile_inputs(_Broken())  # 不抛——对账基础设施不得破坏通路
+        assert reconcile.call_count == 0
 
 
 def test_graph_mode_xpu_d_slot_names(monkeypatch):

@@ -27,13 +27,17 @@ from ttk.switches import SWITCHES, get_global_storage, set_global_storage
 class TestResolveCamodelLibDir:
     """resolve_camodel_lib_dir 从 toolkit 解析 camodel 库目录，覆盖各类缺失/异常。"""
 
-    def test_returns_camodel_path(self, tmp_path, monkeypatch):
-        """toolkit 下存在 camodel 目录时返回该路径。"""
+    @pytest.mark.parametrize(
+        ("model_name", "camodel_dir"),
+        [("Ascend950PR_9599", "Ascend950PR_9599"), ("", "Ascend950PR_9589")],
+        ids=["cannsim-model-name", "platform-map-fallback"],
+    )
+    def test_camodel_lib_dir(self, tmp_path, monkeypatch, model_name, camodel_dir):
         toolkit = tmp_path / "toolkit"
-        camodel = toolkit / "tools" / "simulator" / "Ascend950PR_9599" / "camodel"
+        camodel = toolkit / "tools" / "simulator" / camodel_dir / "camodel"
         camodel.mkdir(parents=True)
         monkeypatch.setenv("ASCEND_TOOLKIT_HOME", str(toolkit))
-        monkeypatch.setattr(sim_config, "_cannsim_model_name", lambda soc: "Ascend950PR_9599")
+        monkeypatch.setattr(sim_config, "_cannsim_model_name", lambda soc: model_name)
 
         assert sim_config.resolve_camodel_lib_dir("Ascend950") == camodel
 
@@ -56,15 +60,6 @@ class TestResolveCamodelLibDir:
         monkeypatch.setattr(sim_config, "_cannsim_model_name", lambda soc: "Ascend950PR_9599")
         with pytest.raises(RuntimeError, match="camodel directory not found"):
             sim_config.resolve_camodel_lib_dir("Ascend950")
-
-    def test_cannsim_model_name_falls_back_to_platform_map(self, tmp_path, monkeypatch):
-        """When the cannsim package is unavailable, SIM_PLATFORM_BY_SOC is used."""
-        toolkit = tmp_path / "toolkit"
-        camodel = toolkit / "tools" / "simulator" / "Ascend950PR_9589" / "camodel"
-        camodel.mkdir(parents=True)
-        monkeypatch.setenv("ASCEND_TOOLKIT_HOME", str(toolkit))
-        monkeypatch.setattr(sim_config, "_cannsim_model_name", lambda soc: "")
-        assert sim_config.resolve_camodel_lib_dir("Ascend950") == camodel
 
 
 class _FakeBackend:

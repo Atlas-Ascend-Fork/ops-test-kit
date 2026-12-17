@@ -28,7 +28,7 @@
 - 完成 CANN 包安装
 
 > [!CAUTION]
-> torch 与 torch_npu 版本不配套时 `import torch_npu` 直接崩溃（退出码 134），症状与修复见 [FAQ](../faq/faq_guide.md)。按官方配套矩阵选择，实测组合 `torch==2.12.0` + `torch-npu==2.12.0.post2`（CANN 9.3.0）。
+> torch 与 torch_npu 版本不配套时 `import torch_npu` 直接崩溃（退出码 134），症状与修复见 [FAQ](../faq/faq_guide.md)。按官方配套矩阵选择，实测组合 `torch==2.12.0` + `torch_npu==2.12.0.post2`（CANN 9.3.0）。
 
 ```shell
 # 默认路径安装，以root用户为例（非root用户，将/usr/local替换为${HOME}）
@@ -45,11 +45,31 @@ source /usr/local/Ascend/cann/set_env.sh
 
 ### 3. onnx
 
-无需 torch/tensorflow，依赖 CANN `atc`（被测腿 atc 编译 .om → aclmdl 执行）与 `ml-dtypes`（bfloat16 等扩展 dtype 的 numpy 承载，已含于仓库 `requirements.txt`）：
+无需 torch/tensorflow，依赖 CANN `atc`（被测腿 atc 编译 .om → aclmdl 执行）与 `ml-dtypes`（bfloat16 等扩展 dtype 的 numpy 承载，已含于仓库 `requirements.txt`）。
+
+onnx 1.13.1 不提供 Python 3.12 及以上版本的预编译 wheel，pip 将从源码构建安装。源码构建依赖系统的 `cmake` 与 `protobuf-compiler`（缺失时分别报错 `Could not find cmake executable!`、`Protobuf compiler not found`），按发行版二选一安装：
 
 ```shell
-pip install "onnx==1.13.1"   # onnx ≥ 1.13 且 opset ≤ 18，CANN 9.2.x 配套 onnx 1.13.x
+yum install cmake protobuf-compiler
+apt install cmake protobuf-compiler
 ```
+
+安装 onnx 并验证：
+
+```shell
+pip install "onnx==1.13.1"   # onnx ≥ 1.13 且 opset ≤ 18，CANN 配套 onnx 1.13.x
+python3 -c "import onnx, onnx.defs; print(onnx.__version__, onnx.defs.onnx_opset_version())"
+# 预期输出：1.13.1 18
+```
+
+aarch64 架构源码构建的 onnx 在 `import onnx` 时可能报 `ImportError: onnx/onnx_cpp2py_export.cpython-3xx-aarch64-linux-gnu.so: cannot allocate memory in static TLS block`（x86_64 架构无此问题），可将对应的动态库加入 `LD_PRELOAD` 预加载规避：
+
+```shell
+SITE_PACKAGES=$(python3 -m pip show onnx | sed -n 's/^Location: //p')
+export LD_PRELOAD=${SITE_PACKAGES}/onnx/onnx_cpp2py_export.cpython-312-aarch64-linux-gnu.so
+```
+
+文件名中的 `cpython-312` 随 Python 版本变化。
 
 失败码与缓存见 [FAQ 一本通](../faq/faq_guide.md)。
 
@@ -116,7 +136,7 @@ python3 -m ttk e2e -i torch_cases.csv
 # 强制 CPU 后端（常用于 Golden 生成；选 CPU 可跑的用例）
 python3 -m ttk e2e -i torch_cases.csv -t add_f32_alpha --backend cpu
 
-# onnx（atc 编译 .om + aclmdl 执行）
+# onnx（atc 编译 .om → aclmdl 执行）
 python3 -m ttk e2e -i onnx_cases.csv
 
 # 重跑失败项 / 复检（可用列：precision_status/deterministic_status）

@@ -144,6 +144,7 @@ def test_shared_layer_prefix_branches_confined():
         for p in _py_files(FRAMEWORK_API)
         if p.parent == FRAMEWORK_API and p.name not in allowed and p.name != "__init__.py"
     ]
+    violations = []
     for path in shared_files:
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
@@ -157,9 +158,8 @@ def test_shared_layer_prefix_branches_confined():
                 elif isinstance(arg, (ast.Tuple, ast.List)):
                     vals = [e.value for e in arg.elts if isinstance(e, ast.Constant)]
                 if any(isinstance(v, str) and v in ("tf.", "tensorflow.") for v in vals):
-                    raise AssertionError(
-                        f"{path.name}: raw framework-prefix branch — route via detect_framework/adapter"
-                    )
+                    violations.append(f"{path.name}:{node.lineno}")
+    assert violations == [], "raw framework-prefix branch — route via detect_framework/adapter"
 
 
 def test_adapter_registry_covers_both_frameworks():

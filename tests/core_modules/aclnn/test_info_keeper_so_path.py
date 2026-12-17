@@ -29,14 +29,6 @@ _KEY = (OpApiInfoKeeper, (), ())
 _API = "aclnnFakeComm"
 
 
-@pytest.fixture
-def _clean_singleton():
-    saved = dict(Singleton._instances)
-    yield
-    Singleton._instances.clear()
-    Singleton._instances.update(saved)
-
-
 def _install_info(so_path="", category="custom"):
     params = OrderedDict([("x", {"type": "aclTensor*", "default": None})])
     info = OpApiInfo(params)

@@ -27,16 +27,6 @@ from ttk.core_modules.aclnn.golden import GoldenGenerator, _golden_value_to_devi
 from ttk.core_modules.aclnn.testcase import TestcaseAclnn
 
 
-def _mock_switches():
-    sw = MagicMock()
-    sw.dev_plat = "Ascend910B2"
-    sw.short_soc_version = "Ascend910B"
-    sw.golden_mode = "NPU"
-    sw.plugin_path = None
-    sw.overflow_mode = 0
-    return sw
-
-
 def _make_testcase(api_name="aclnnMatmul"):
     case = TestcaseAclnn()
     case.testcase_name = f"test_{api_name}_npu_golden"
@@ -52,11 +42,11 @@ def _make_testcase(api_name="aclnnMatmul"):
 
 
 @pytest.fixture(autouse=True)
-def _mock_env(monkeypatch):
+def _mock_env(monkeypatch, mock_switches):
     monkeypatch.delenv("ASCEND_HOME_PATH", raising=False)
     monkeypatch.delenv("ASCEND_TOOLKIT_HOME", raising=False)
     monkeypatch.delenv("ASCEND_OPP_PATH", raising=False)
-    monkeypatch.setattr("ttk.core_modules.aclnn.golden.get_global_storage", lambda: _mock_switches())
+    monkeypatch.setattr("ttk.core_modules.aclnn.golden.get_global_storage", lambda: mock_switches("NPU"))
     # 无 opp 头文件环境：_package_golden_torch_kwargs 等消费点不触真实单例
     monkeypatch.setattr("ttk.core_modules.aclnn.golden.OpApiInfoKeeper", MagicMock())
 

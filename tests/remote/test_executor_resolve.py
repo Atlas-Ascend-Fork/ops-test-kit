@@ -19,11 +19,15 @@ import importlib.util
 import pytest
 
 
-def test_torch_resolve_snake():
-    """torch snake op_name 命中（torch.add）。"""
+@pytest.mark.parametrize(
+    ("api_name", "op_type", "framework"),
+    [("add", "Add", "torch"), ("aclnnAdd", "Add", "aclnn")],
+    ids=["torch-snake", "aclnn-prefix-stripped"],
+)
+def test_resolve_3party_api(api_name, op_type, framework):
     from ttk.remote.server import executor
 
-    f, name = executor._resolve_3party_api("add", "Add", "torch")
+    f, name = executor._resolve_3party_api(api_name, op_type, framework)
     assert callable(f)
     assert name == "add"
 
@@ -36,12 +40,3 @@ def test_tf_resolve_camel():
 
     f, name = executor._resolve_3party_api("relu", "Relu", "tf")
     assert callable(f)
-
-
-def test_aclnn_resolve_strips_prefix_and_finds_torch():
-    """aclnnAdd → strip aclnn → add → torch.add。"""
-    from ttk.remote.server import executor
-
-    f, name = executor._resolve_3party_api("aclnnAdd", "Add", "aclnn")
-    assert callable(f)
-    assert name == "add"

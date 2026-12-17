@@ -35,19 +35,15 @@ class _CpuBackend:
 
 
 class TestEagerCompileMode:
-    def test_binary_disables_jit_compile(self, monkeypatch):
+    @pytest.mark.parametrize(
+        ("e2e_binary", "expected"), [(True, [False]), (False, [True])], ids=["binary", "no-binary"]
+    )
+    def test_eager_compile_mode_follows_binary_flag(self, monkeypatch, e2e_binary, expected):
         from ttk.core_modules.framework_api.adapter import get_adapter
 
         calls = _fake_torch_npu(monkeypatch)
-        get_adapter("torch").configure_eager_compile_mode(_NpuBackend(), SimpleNamespace(e2e_binary=True))
-        assert calls == [False]
-
-    def test_binary_false_enables_jit_compile(self, monkeypatch):
-        from ttk.core_modules.framework_api.adapter import get_adapter
-
-        calls = _fake_torch_npu(monkeypatch)
-        get_adapter("torch").configure_eager_compile_mode(_NpuBackend(), SimpleNamespace(e2e_binary=False))
-        assert calls == [True]
+        get_adapter("torch").configure_eager_compile_mode(_NpuBackend(), SimpleNamespace(e2e_binary=e2e_binary))
+        assert calls == expected
 
     def test_cpu_backend_and_non_torch_adapter_skip(self, monkeypatch):
         from ttk.core_modules.framework_api.adapter import get_adapter

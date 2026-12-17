@@ -13,7 +13,7 @@
 
 import csv
 import os
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -50,14 +50,6 @@ class _FakeInstance(InstanceBase):
 
     def get_device_info(self, dev_id):
         return ""
-
-
-@pytest.fixture
-def switches():
-    sw = MagicMock()
-    sw.random_seed = None
-    with patch("ttk.core_modules.common.instance.get_global_storage", return_value=sw):
-        yield sw
 
 
 def _make_case(name="t0"):
