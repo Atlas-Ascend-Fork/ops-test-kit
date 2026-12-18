@@ -60,7 +60,7 @@ class CloseComparison(ComparisonBase):
 
     @staticmethod
     def _close_mask(out_chunk: np.ndarray, gold_chunk: np.ndarray, rtol: float, atol: float) -> np.ndarray:
-        """与 np.isclose(..., equal_nan=True) 逐元素等价，但把窄浮点一次性抬到 float32 再算。
+        """按 isclose 容差逐元素比较，窄浮点先升精度，有限复数模长溢出时缩放重算。
 
         np.isclose 内部要做 isfinite(x)/isfinite(y)/abs(x-y)/rtol*abs(y)/加法/比较 等约 8 趟运算，
         **每一趟都会独立地把 fp16 转一次 float32**——numpy 对 fp16 没有原生 SIMD 循环，转换是
@@ -72,7 +72,19 @@ class CloseComparison(ComparisonBase):
         finite = np.isfinite(a) & np.isfinite(b)
         # 有限位按容差判；非有限位按 np.isclose 的语义走 ==（同号 inf 相等），
         # 再叠加 equal_nan=True 的 both-nan 视为相等。
-        within = np.abs(a - b) <= atol + rtol * np.abs(b)
+        if np.iscomplexobj(a) or np.iscomplexobj(b):
+            with np.errstate(over="ignore", invalid="ignore"):
+                error = np.abs(a - b)
+                magnitude = np.abs(b)
+                within = error <= atol + rtol * magnitude
+            overflow = finite & (~np.isfinite(error) | ~np.isfinite(magnitude))
+            if overflow.any():
+                # Scale before subtraction: even opposite components have norm <= sqrt(2) * max / 2.
+                left = a[overflow] * 0.25
+                right = b[overflow] * 0.25
+                within[overflow] = np.abs(left - right) <= atol * 0.25 + rtol * np.abs(right)
+        else:
+            within = np.abs(a - b) <= atol + rtol * np.abs(b)
         nonfinite_eq = (a == b) | (np.isnan(a) & np.isnan(b))
         return np.where(finite, within, nonfinite_eq)
 

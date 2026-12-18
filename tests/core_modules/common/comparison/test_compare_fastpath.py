@@ -65,6 +65,17 @@ def test_close_chunked_matches_single_shot_across_boundary():
     assert np.array_equal(np.sort(result.diff_index), ref)
 
 
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_close_large_finite_complex_magnitude(dtype):
+    component = np.finfo(dtype).max * 0.875
+    value = complex(component, component)
+    golden = np.full(4, value, dtype=dtype)
+    actual = np.array([0, value, -value, value * 0.5], dtype=dtype)
+    result = _close_cmp_on(actual, golden, 0.5, 0.0)
+    np.testing.assert_array_equal(result.diff_index, [0, 2])
+    assert result.precision == 0.5
+
+
 @pytest.mark.parametrize("dtype", ["int8", "uint8", "int32", "int64", "float16", "float32"])
 def test_first_differing_byte_chunk_matches_raw_bytes(dtype):
     """首块偏移与逐字节相等判定一致，覆盖浮点 ±0 和 NaN。"""

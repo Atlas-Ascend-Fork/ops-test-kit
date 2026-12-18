@@ -140,7 +140,7 @@ python3 -m ttk kernel -i cases.csv --compare stat_rel_err
 
 ## 三、数值近似（close）
 
-等价 `np.isclose(..., equal_nan=True)` 的逐元素比对（fp16 先提升为 fp32），按 rtol/atol 两个容差判定。
+按 `np.isclose(..., equal_nan=True)` 的容差公式逐元素比对（fp16 先提升为 fp32）。有限复数的差值或模长溢出时，将两侧输入和绝对容差同时缩小至四分之一后重算，避免把溢出的无穷大误判为相等。
 
 ### 公式
 
