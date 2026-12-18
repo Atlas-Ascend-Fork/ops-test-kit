@@ -726,15 +726,19 @@ def torch_to_numpy_tensor(torch_tensor) -> numpy.ndarray:
     if not isinstance(torch_tensor, torch.Tensor):
         raise RuntimeError(f"Only support torch.Tensor. But got {type(torch_tensor)}")
     dtype_str = str(torch_tensor.dtype)
+    if "complex32" in dtype_str:
+        # Transfer FP16 pairs first: resolving a conjugate on device can copy strided ComplexHalf.
+        conjugated = torch_tensor.is_conj()
+        raw = torch_tensor.conj() if conjugated else torch_tensor
+        pairs = torch.view_as_real(raw).cpu().resolve_neg().contiguous()
+        if conjugated:
+            pairs = pairs.clone()
+            pairs[..., 1].neg_()
+        return (pairs if torch_tensor.ndim == 0 else pairs.flatten(-2)).numpy()
     if torch_tensor.is_conj():
         torch_tensor = torch_tensor.resolve_conj()
     if torch_tensor.dtype == torch.bfloat16:
         return _torch_bfloat16_to_numpy(torch_tensor)
-    if "complex32" in dtype_str:
-        # 标量没有可供 view(dtype) 扩展的末维，直接取实部和虚部两个 FP16 分量。
-        if torch_tensor.ndim == 0:
-            return torch.view_as_real(torch_tensor).numpy()
-        return torch_tensor.view(torch.float16).numpy()
     if "float8" in dtype_str:
         return _torch_float8_to_numpy(torch_tensor)
     if is_4bit_dtype(dtype_str):

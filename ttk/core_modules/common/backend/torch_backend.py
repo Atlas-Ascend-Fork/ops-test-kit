@@ -148,6 +148,10 @@ class TorchBackend(Backend):
         if isinstance(tensor, (list, tuple)):
             return [self.to_numpy(x, safe=safe) for x in tensor]
         tensor = tensor.detach()
+        if tensor.dtype == getattr(torch, "complex32", None):
+            # Avoid copying a strided ComplexHalf view on the device.
+            array = torch_to_numpy_tensor(tensor)
+            return array.copy() if safe else array
         if safe:
             tensor = tensor.clone()
         return torch_to_numpy_tensor(tensor.cpu().contiguous())

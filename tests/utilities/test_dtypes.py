@@ -429,6 +429,20 @@ def test_torch_numpy_complex32_scalar(conjugate):
     np.testing.assert_array_equal(back.view(np.uint16), expected.view(np.uint16))
 
 
+@pytest.mark.parametrize("shape", [(2, 3), (1, 5), (3, 0)])
+@pytest.mark.parametrize("conjugate", [False, True])
+def test_torch_numpy_complex32_transpose(shape, conjugate):
+    src = np.arange(2 * np.prod(shape), dtype=np.float16).reshape(*shape, 2)
+    tensor = numpy_to_torch_tensor(src.reshape(-1), is_complex32=True).reshape(shape)
+    expected = src.transpose(1, 0, 2).copy()
+    if conjugate:
+        expected[..., 1] *= -1
+    actual = torch_to_numpy_tensor(tensor.t().conj() if conjugate else tensor.t())
+    expected = expected.reshape(shape[1], 2 * shape[0])
+    assert actual.dtype == np.float16
+    np.testing.assert_array_equal(actual.view(np.uint16), expected.view(np.uint16))
+
+
 def test_torch_numpy_complex32_roundtrip():
     src = np.zeros(8, dtype=np.float16)
     src[::2] = 1.0
