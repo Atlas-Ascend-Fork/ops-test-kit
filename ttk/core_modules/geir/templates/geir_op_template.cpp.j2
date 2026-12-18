@@ -309,7 +309,7 @@ static vector<int64_t> JsonToIntArray(const JsonValue& v) {
     return result;
 }
 
-static int LoadInputFromFile(const string& path, DataType dt,
+static int LoadInputFromFile(const string& path, DataType dt, Format fmt,
                               const vector<int64_t>& data_shape, Tensor& tensor) {
     ifstream file(path, ios::binary);
     if (!file.is_open()) {
@@ -356,7 +356,7 @@ static int LoadInputFromFile(const string& path, DataType dt,
     }
     file.close();
 
-    TensorDesc tdesc(Shape(data_shape), FORMAT_ND, dt);
+    TensorDesc tdesc(Shape(data_shape), fmt, dt);
     tdesc.SetPlacement(kPlacementHost);
     tensor.SetTensorDesc(tdesc);
     tensor.SetData(buf, expected);

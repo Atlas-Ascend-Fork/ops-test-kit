@@ -43,7 +43,7 @@
                 }
                 Tensor tensor;
                 string path = string(input_prefix) + "_" + to_string(data_idx) + ".bin";
-                if (LoadInputFromFile(path, dt, data_shape, tensor) != SUCCESS) {
+                if (LoadInputFromFile(path, dt, fmt, data_shape, tensor) != SUCCESS) {
                     finalize_all();
                     return FAILED;
                 }
@@ -77,7 +77,7 @@
             Tensor tensor;
             if (input_prefix) {
                 string path = string(input_prefix) + "_" + to_string(data_idx) + ".bin";
-                if (LoadInputFromFile(path, dt, data_shape, tensor) != SUCCESS) {
+                if (LoadInputFromFile(path, dt, fmt, data_shape, tensor) != SUCCESS) {
                     finalize_all();
                     return FAILED;
                 }

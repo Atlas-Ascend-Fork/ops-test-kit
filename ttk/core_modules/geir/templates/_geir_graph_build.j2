@@ -97,7 +97,7 @@
 
         Tensor tensor;
         string path = string(input_prefix) + "_" + to_string(data_idx) + ".bin";
-        if (LoadInputFromFile(path, dt, data_shape, tensor) != SUCCESS) {
+        if (LoadInputFromFile(path, dt, fmt, data_shape, tensor) != SUCCESS) {
             finalize_all();
             return FAILED;
         }
@@ -137,9 +137,9 @@
             // Data/Const 源（dN 唯一输出）
             const JsonValue& slot = inputs_cfg.at((size_t)src.at("idx").getInt());
             TensorDesc desc(Shape(JsonToIntArray(slot.at("desc_shape"))),
-                            StringToFormat(slot.at("format").getString()),
+                            FORMAT_ND,
                             StringToDataType(slot.at("dtype").getString()));
-            desc.SetOriginFormat(StringToFormat(slot.at("ori_format").getString()));
+            desc.SetOriginFormat(FORMAT_ND);
             if (slot.at("ori_shape").type == JsonValue::Array) {
                 desc.SetOriginShape(Shape(JsonToIntArray(slot.at("ori_shape"))));
             }
