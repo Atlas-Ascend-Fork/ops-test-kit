@@ -17,6 +17,7 @@
 夹具 ProtoLoader / detect_cann_features 全 mock——离线可跑，不依赖 CANN。
 """
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -263,3 +264,25 @@ class TestGraphTemplateRender:
         ctx["format_map"] = [(v, v) for v in _FORMAT_TO_GE_ENUM.values()]
         out = _render_template("geir_op_template.cpp.j2", **ctx)
         assert 'if (s == "FORMAT_DHWCN") return FORMAT_DHWCN;' in out
+
+
+def _run_mode_builder(monkeypatch, tmp_path, run_mode):
+    """渲染级 builder：proto 与 CANN 特性探测全 mock，离线可跑。"""
+    monkeypatch.setattr(gb, "ProtoLoader", lambda: _FixtureLoader(_PROTO_FIXTURES))
+    monkeypatch.setattr("ttk.core_modules.geir.compiler.detect_cann_features", lambda: None)
+    return GeirGraphBuilder(SimpleNamespace(root_path=str(tmp_path), geir_graph_run_mode=run_mode))
+
+
+class TestGraphRunMode:
+    """--geir-run-mode 取值按模式渲染：单算子与图模式两条路径都必须生效。
+
+    断言非缺省值 "0" 才能发现图模式漏传渲染变量——模板 default('1') 会把漏传渲染成 "1"。
+    """
+
+    @pytest.mark.parametrize(("run_mode", "expected"), [("train", "1"), ("inference", "0")])
+    def test_both_sources_bake_run_mode(self, monkeypatch, tmp_path, run_mode, expected):
+        builder = _run_mode_builder(monkeypatch, tmp_path, run_mode)
+        for path in (builder.generate_op_source("mul"), builder.generate_graph_source(("mul", "add_n"))):
+            assert f'global_options["ge.graphRunMode"]  = "{expected}";' in Path(path).read_text(encoding="utf-8")
+            # 生成物按模式分目录，避免两种模式并发/交替运行时互相覆盖
+            assert Path(path).parent.name == run_mode

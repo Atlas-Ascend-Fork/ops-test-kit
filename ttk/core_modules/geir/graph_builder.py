@@ -565,6 +565,28 @@ def _build_ge_build_options(switches, is_dynamic, is_binary):
     }
 
 
+# --geir-run-mode → ge.graphRunMode 取值：1=训练图（默认，存量行为）/ 0=推理图
+_GE_GRAPH_RUN_MODE_VALUES = {"train": "1", "inference": "0"}
+
+
+def ge_graph_run_mode_value(switches) -> str:
+    """GE 全局选项 ge.graphRunMode 的取值（"1" 训练图 / "0" 推理图）。
+
+    该选项只能在 GEInitialize 之前经全局选项下发（OPTION_GRAPH_RUN_MODE），
+    而 GEInitialize 早于用例 config 解析，故在源码渲染期烘焙进 C++ 模板；
+    默认 train 与既有行为一致。推理图不把 Const 折叠成 Constant，依赖
+    Const 输入守卫的融合 pass（kCompatibleInherited stage，如 depthwise
+    反向）才可能匹配，见 docs/reference/geir_graph_mode.md。
+    """
+    mode = getattr(switches, "geir_graph_run_mode", "train")
+    if not isinstance(mode, str) or not mode:
+        # 旧载荷 / 测试替身未给出合法字符串时按训练图处理：存量行为不变
+        mode = "train"
+    if mode not in _GE_GRAPH_RUN_MODE_VALUES:
+        raise ValueError(f"Unknown GEIR graph run mode {mode!r}; expected one of {sorted(_GE_GRAPH_RUN_MODE_VALUES)}")
+    return _GE_GRAPH_RUN_MODE_VALUES[mode]
+
+
 def _shape_unknown_indexes(testcase):
     """output shape-unknown indexes (kernel-route protocol).
 
@@ -764,7 +786,11 @@ class GeirGraphBuilder:
         sub_dir = os.path.join(base_dir, "binary") if is_binary else base_dir
         root = getattr(self._switches, "root_path", os.getcwd())
         self._work_dir = work_dir or os.path.join(root, "geir", sub_dir)
-        self._op_dir = os.path.join(root, "geir", "ops")
+        # 生成物按图运行模式分目录：train / inference 的源码、二进制与编译戳互不
+        # 覆盖——编译缓存键是源码 mtime，同一 checkout 并发跑两种模式时共用一个
+        # 目录会互相重写源码，可能把另一模式的源码编成当前二进制（静默串味）。
+        run_mode_dir = "inference" if ge_graph_run_mode_value(self._switches) == "0" else "train"
+        self._op_dir = os.path.join(root, "geir", "ops", run_mode_dir)
         os.makedirs(self._work_dir, exist_ok=True)
         os.makedirs(self._op_dir, exist_ok=True)
 
@@ -818,6 +844,8 @@ class GeirGraphBuilder:
         ]
         dtype_size_cases = [(e, s) for e, s in _DTYPE_SIZE_BY_ENUM.items() if ge_enums is None or e in ge_enums]
         packed_float4_enums = [e for e in _PACKED_FLOAT4_ENUMS if ge_enums is None or e in ge_enums]
+        ge_graph_run_mode = ge_graph_run_mode_value(self._switches)
+        logging.info("GEIR op source graph run mode: ge.graphRunMode=%s", ge_graph_run_mode)
 
         source = _render_template(
             "geir_op_template.cpp.j2",
@@ -833,6 +861,7 @@ class GeirGraphBuilder:
             dtype_size_cases=dtype_size_cases,
             packed_float4_enums=packed_float4_enums,
             ge_prof_ok=(features["ge_prof_ok"] if features else True),
+            ge_graph_run_mode=ge_graph_run_mode,
         )
 
         source_path = os.path.join(self._op_dir, f"{op_name}.cpp")
@@ -1011,6 +1040,8 @@ class GeirGraphBuilder:
         ]
         dtype_size_cases = [(e, s) for e, s in _DTYPE_SIZE_BY_ENUM.items() if ge_enums is None or e in ge_enums]
         packed_float4_enums = [e for e in _PACKED_FLOAT4_ENUMS if ge_enums is None or e in ge_enums]
+        ge_graph_run_mode = ge_graph_run_mode_value(self._switches)
+        logging.info("GEIR graph source run mode: ge.graphRunMode=%s", ge_graph_run_mode)
 
         source = _render_template(
             "geir_graph_template.cpp.j2",
@@ -1021,6 +1052,7 @@ class GeirGraphBuilder:
             dtype_size_cases=dtype_size_cases,
             packed_float4_enums=packed_float4_enums,
             ge_prof_ok=(features["ge_prof_ok"] if features else True),
+            ge_graph_run_mode=ge_graph_run_mode,
         )
 
         sig = graph_signature(ops)

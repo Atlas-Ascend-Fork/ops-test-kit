@@ -379,7 +379,9 @@ int main(int argc, char* argv[]) {
     string device_id_str = to_string(device_id);
     map<AscendString, AscendString> global_options;
     global_options["ge.exec.deviceId"] = device_id_str.c_str();
-    global_options["ge.graphRunMode"]  = "1";
+    // 图运行模式: 1=训练图(默认) / 0=推理图(--geir-run-mode inference)。
+    // 推理图不把 Const 折叠为 Constant, 依赖 Const 输入守卫的融合 pass 才会匹配。
+    global_options["ge.graphRunMode"]  = "{{ ge_graph_run_mode | default('1') }}";
     if (GEInitialize(global_options) != SUCCESS) {
         fprintf(stderr, "[TTK-GEIR] GEInitialize failed\n");
         return FAILED;

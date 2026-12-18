@@ -153,6 +153,22 @@ class TestGeirMode:
         sw = _run(["geir", "-i", "x.csv", "-b=release"], captured)
         assert sw.geir_binary is True
 
+    def test_geir_run_mode_defaults_to_train(self, captured):
+        """未指定 --geir-run-mode 时保持训练图（ge.graphRunMode=1），存量用例行为不变。"""
+        sw = _run(["geir", "-i", "x.csv"], captured)
+        assert sw.geir_graph_run_mode == "train"
+
+    def test_geir_run_mode_inference_passthrough(self, captured):
+        """--geir-run-mode inference 透传到 SWITCHES（渲染为 ge.graphRunMode=0）。"""
+        sw = _run(["geir", "-i", "x.csv", "--geir-run-mode", "inference"], captured)
+        assert sw.geir_graph_run_mode == "inference"
+
+    def test_geir_run_mode_rejects_unknown_value(self):
+        """未登记的图运行模式由 argparse 拒绝，避免渲染出无效 ge.graphRunMode。"""
+        parser = _build_parser()
+        with pytest.raises(SystemExit):
+            parser.parse_args(["geir", "-i", "x.csv", "--geir-run-mode", "predict"])
+
 
 # -- aclnn 模式 -------------------------------------------------------------
 

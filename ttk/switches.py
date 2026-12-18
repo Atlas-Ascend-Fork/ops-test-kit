@@ -156,6 +156,7 @@ class SWITCHES:
         "core_limit",
         # GEIR
         "geir_binary",
+        "geir_graph_run_mode",
         # 手动数据（kernel/aclnn/e2e 三通路共用）：no_prof=跳过 device 执行标记
         # （关本地执行与 prof；远端三方采集照常；配合 dump 门控触发
         # manual-data 落盘）；manual_data_dirs=数据目录集
@@ -355,6 +356,9 @@ class SWITCHES:
         self.core_limit: Optional[tuple] = None  # (ai_core_limit, vector_core_limit)，--core-limit 解析产物
         # GEIR
         self.geir_binary: bool = False
+        # --geir-run-mode: GE 全局选项 ge.graphRunMode 的取值来源（train=1 默认 /
+        # inference=0）；只能在 GEInitialize 前下发，故由模板渲染烘焙进 C++ 源码
+        self.geir_graph_run_mode: str = "train"
         # 手动数据（kernel/aclnn/e2e 三通路共用）
         self.no_prof: bool = False
         self.manual_data_dirs: Tuple[str, ...] = ()

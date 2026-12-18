@@ -103,6 +103,7 @@ python3 -m ttk geir -i add.csv -o results.csv
 | `--const` | `-c` | 静态 shape 编译 | **开启** |
 | `--dynamic` | `-d` | 动态 shape 编译；`dyn_input_shapes` 仅在本模式生效 | 关闭 |
 | `--binary` | `-b` | 二进制模式：复用预编译的发布内核 | 关闭 |
+| `--geir-run-mode` | | GE 图运行模式（`ge.graphRunMode`）：`train`=训练图、`inference`=推理图；推理图下 `Const` 不折叠为 `Constant`，依赖 Const 输入的融合 pass（如 depthwise 反向）才会匹配，详见[图融合Pass](../reference/geir_graph_mode.md#七图运行模式) | `train` |
 | `--xpu-perf` | | 采集 XPU 远程性能（需远端 XPU 配置） | 关闭 |
 | `--rerun` | | 重跑失败项（可用列：`dyn_perf_us`/`cst_perf_us`/`precision_status`）；带轮数语法如 `--rerun=precision_status:10` 见[任务执行](../task_execution_guide.md) | 无 |
 

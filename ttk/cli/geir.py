@@ -63,6 +63,14 @@ def _add_geir_args(parser):
         default=None,
         help="Enable dynamic shape test. Default: disabled. -d or -d=true to enable.",
     )
+    group.add_argument(
+        "--geir-run-mode",
+        choices=("train", "inference"),
+        default="train",
+        help="GE graph run mode (ge.graphRunMode): train=1 (default, unchanged "
+        "behaviour); inference=0 keeps Const nodes unfolded through Prepare, so "
+        "fusion passes guarded by a Const input (e.g. depthwise backprop) can match.",
+    )
 
 
 def _handle_geir(args):
@@ -84,6 +92,7 @@ def _handle_geir(args):
         sw.geir_binary = val
     else:
         sw.geir_binary = False
+    sw.geir_graph_run_mode = args.geir_run_mode
     _apply_device_state_args(sw, args)
     apply_sim_args(sw, args)
     configure_manual_data(sw, args, "geir")

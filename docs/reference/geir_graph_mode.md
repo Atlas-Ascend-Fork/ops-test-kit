@@ -25,6 +25,7 @@
 4. **[校验规则](#四校验规则)**
 5. **[属性格式](#五属性格式)**
 6. **[插件编写](#六插件编写)**
+7. **[图运行模式](#七图运行模式)**
 
 ## 一、功能概述
 
@@ -132,3 +133,25 @@ oN:port:K   动态口（DYNAMIC_INPUT/DYNAMIC_OUTPUT）的第 K 个元素，K �
 - 容差与 `op_name` 关联（`tolerance` 列 / Spec）。
 
 参考实现见 `examples/case_store/geir/golden.py`。
+
+## 七、图运行模式
+
+生成的 GEIR 程序在 `GEInitialize` 时以全局选项 `ge.graphRunMode` 指定图运行模式，`ttk geir` 通过 `--geir-run-mode` 选择：
+
+| 取值 | `ge.graphRunMode` | 语义 |
+|------|------|------|
+| `train`（默认） | `1` | 训练图，与既有行为一致 |
+| `inference` | `0` | 推理图 |
+
+两种模式的图编译差异（CANN 9.3.0 实测）：训练图在 Prepare 阶段把图中 `Const` 节点规范化为 `Constant`，推理图保持 `Const`。注册于 `CustomPassStage::kCompatibleInherited`、以「输入为 `Const` 节点」为前提的融合 pass（如 depthwise 反向的 `DepthwiseDwMulFusionPass` / `DepthwiseDfFusionPass`）在训练图下不会生效；当被改写前的算子在本仓没有独立 kernel 实现时，图编译将报 `Compilation_Error(E40021)`。此类用例改用推理图模式即可覆盖。
+
+使用与注意事项：
+
+- 开关在源码渲染期烘焙进生成的 C++（`ge.graphRunMode` 只能在 `GEInitialize` 前经全局选项下发，而 `GEInitialize` 早于用例 config 解析），不同模式的生成物各自保留，首次在某个模式下运行会编译一次；默认 `train` 不改变存量用例。
+- 单算子与图模式共用同一份骨架，开关对两种形态均生效。
+- 生成物按模式分目录：`geir/ops/train/`、`geir/ops/inference/` 各自存放源码、二进制与编译戳，切换或并发运行两种模式时互不覆盖。
+- 融合 pass 的 stage 注册属算子仓行为，TTK 侧不做调整；`inference` 只改变图运行模式。
+
+```shell
+python3 -m ttk geir -i depthwise_backprop.csv --geir-run-mode inference   # 依赖 Const 守卫融合 pass 的用例
+```
