@@ -52,7 +52,8 @@ class CloseComparison(ComparisonBase):
     @staticmethod
     def _normalize_dtype(arr: np.ndarray) -> np.ndarray:
         if hasattr(arr, "dtype") and hasattr(arr.dtype, "name"):
-            if arr.dtype.name == "bfloat16":
+            # FP8 subtraction can round an out-of-tolerance error onto the boundary.
+            if arr.dtype.name in ("bfloat16", "float8_e4m3fn", "float8_e5m2"):
                 return arr.astype("float32", copy=False)
             if arr.dtype.name == "int4":
                 return arr.astype("int8", copy=False)

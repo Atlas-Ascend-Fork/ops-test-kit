@@ -53,6 +53,17 @@ def _close_cmp_on(a, b, rtol, atol):
     return cmp_obj._isclose()
 
 
+@pytest.mark.parametrize(("dtype", "below"), [("float8_e5m2", 0.4375), ("float8_e4m3fn", 0.46875)])
+def test_close_fp8_difference_near_half(dtype, below):
+    """FP8 subtraction rounds the first error down to the tolerance boundary."""
+    fp8 = getattr(pytest.importorskip("ml_dtypes"), dtype)
+    output = np.array([below, 0.5, 1.0], dtype=fp8)
+    golden = np.ones_like(output)
+    result = _close_cmp_on(output, golden, rtol=0.5, atol=1e-8)
+    assert np.array_equal(result.diff_index, [0])
+    assert result.precision == pytest.approx(2 / 3)
+
+
 def test_close_chunked_matches_single_shot_across_boundary():
     """分块路径与单次全量 np.isclose 给出相同的不一致下标（含跨块边界的差异）。"""
     n = 2 * CHUNK_SIZE + 1000
