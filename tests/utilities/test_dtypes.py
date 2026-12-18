@@ -418,6 +418,20 @@ def test_int4_2d_shape_and_odd_last_dim():
         numpy_to_torch_tensor(odd)
 
 
+def test_torch_numpy_conjugate_imaginary_view():
+    src = torch.tensor([1 + 2j, 3 - 4j])
+    view = src.conj().imag
+    np.testing.assert_array_equal(torch_to_numpy_tensor(view), [-2.0, 4.0])
+    torch.testing.assert_close(src.imag, torch.tensor([2.0, -4.0]))
+
+
+def test_torch_numpy_bfloat16_negative_view():
+    src = torch.tensor([0.0, 1.5, -2.0], dtype=torch.bfloat16)
+    back = torch_to_numpy_tensor(torch._neg_view(src))
+    assert back.dtype == resolve_numpy_dtype("bfloat16")
+    np.testing.assert_array_equal(back.view(np.uint16), src.neg().view(torch.int16).numpy().view(np.uint16))
+
+
 @pytest.mark.parametrize("conjugate", [False, True])
 def test_torch_numpy_complex32_scalar(conjugate):
     src = np.array([1.0, 2.0, -0.0, -3.5], dtype=np.float16)

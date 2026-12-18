@@ -737,6 +737,8 @@ def torch_to_numpy_tensor(torch_tensor) -> numpy.ndarray:
         return (pairs if torch_tensor.ndim == 0 else pairs.flatten(-2)).numpy()
     if torch_tensor.is_conj():
         torch_tensor = torch_tensor.resolve_conj()
+    if torch_tensor.is_neg():
+        torch_tensor = torch_tensor.resolve_neg()
     if torch_tensor.dtype == torch.bfloat16:
         return _torch_bfloat16_to_numpy(torch_tensor)
     if "float8" in dtype_str:
