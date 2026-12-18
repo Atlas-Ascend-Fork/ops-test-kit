@@ -36,6 +36,7 @@ import numpy as np
 from ttk.core_modules.framework_api.api_param import build_positional_args
 from ttk.utilities import DTYPE_PROMOTE_MAP
 from ttk.utilities.container import nest_by_distribution
+from ttk.utilities.dtypes import DTYPE_MAP
 
 from ..common.backend import detect_framework, resolve_api
 from ..common.invoke import Invoke, golden_mode
@@ -67,7 +68,15 @@ def _promote_raw_inputs(testcase, raw_inputs, switches=None):
     for idx, array in enumerate(promoted):
         if array is None or idx >= len(flat_dtypes):
             continue
-        target = DTYPE_PROMOTE_MAP.get(flat_dtypes[idx])
+        dtype = flat_dtypes[idx]
+        target = DTYPE_PROMOTE_MAP.get(dtype)
+        if (
+            DTYPE_MAP.get(dtype) == "complex32"
+            and array.dtype == np.float16
+            and detect_framework(testcase.api_name) == "torch"
+        ):
+            # Promote the two lanes before reinterpreting each pair as one complex64 element.
+            target = "float32"
         if target is None:
             continue
         try:
@@ -560,6 +569,16 @@ def _get_cpu_backend(framework="torch"):
     return _cpu_backend_cache[framework]
 
 
+def _complex32_view(tensor, testcase, idx):
+    """Restore the complex element layout from the real/imaginary storage used by NumPy."""
+    import torch
+
+    storage = torch.view_as_complex(tensor)
+    return torch.as_strided(
+        storage, testcase.flat_tensor_view_shapes[idx], testcase.flat_view_stride(idx), testcase.flat_view_offset(idx)
+    )
+
+
 def _run_api(api_name, raw_inputs, testcase, backend, dev_id=0, api_info=None):
     """按 API 名字执行并返回 numpy 列表；backend 决定 CPU/NPU 落点。
 
@@ -607,10 +626,10 @@ def _run_api(api_name, raw_inputs, testcase, backend, dev_id=0, api_info=None):
                 continue
             # torch：to_device 收 numpy 数组（内部 from_numpy + 上板）；
             # CPU 直接 from_numpy
-            if on_npu:
-                inputs.append(backend.to_device(x.copy(), dev_id))
-            else:
-                inputs.append(backend.from_numpy(x.copy()))
+            tensor = backend.to_device(x.copy(), dev_id) if on_npu else backend.from_numpy(x.copy())
+            if DTYPE_MAP.get(get(flat_dtypes, idx)) == "complex32" and x.dtype in (np.float16, np.float32):
+                tensor = _complex32_view(tensor, testcase, idx)
+            inputs.append(tensor)
         # mutable 槽与张量参数按位对位；TensorList 会造成 flat 下标偏移，此时
         # 不启用（mutable-ref 算子没有 TensorList 参数；dist 编码：0=普通张量，
         # >0=TensorList）

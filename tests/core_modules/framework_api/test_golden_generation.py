@@ -194,6 +194,28 @@ class TestGenerateGolden:
             assert len(result) == 1
             np.testing.assert_array_almost_equal(result[0], [0.0, 0.0, 1.0, 2.0])
 
+    @pytest.mark.parametrize(("mode", "expected_dtype"), [("Enable", np.float16), ("Promote", np.float32)])
+    @pytest.mark.parametrize("shape", [(), (2, 3)])
+    def test_complex32_golden_uses_logical_input(self, mode, expected_dtype, shape):
+        _register("torch.imag", [ParamInfo(name="input", type="Tensor")])
+        case = _make_testcase("torch.imag", (shape,), ("complex32",))
+        case.golden_mode_override = mode
+        pairs = np.arange(2 * int(np.prod(shape)), dtype=np.float16).reshape(*shape, 2)
+        with patch("ttk.core_modules.common.plugin.resolver.get_plugin_function", return_value=None):
+            result = generate_golden(case, [pairs])
+        assert result[0].dtype == expected_dtype
+        np.testing.assert_array_equal(result[0], pairs[..., 1])
+
+    def test_complex32_golden_applies_stride_and_offset_in_complex_elements(self):
+        _register("torch.imag", [ParamInfo(name="input", type="Tensor")])
+        case = _make_testcase("torch.imag", ((2, 3),), ("complex32",))
+        case.tensor_view_strides = ((6, 2),)
+        case.tensor_view_offsets = (1,)
+        pairs = np.arange(24, dtype=np.float16).reshape(12, 2)
+        with patch("ttk.core_modules.common.plugin.resolver.get_plugin_function", return_value=None):
+            result = generate_golden(case, [pairs])
+        np.testing.assert_array_equal(result[0], pairs[1::2, 1].reshape(2, 3))
+
     def test_priority3_cpu_fails_raises(self):
         """CPU 回退失败时抛出 RuntimeError。"""
         _register(
