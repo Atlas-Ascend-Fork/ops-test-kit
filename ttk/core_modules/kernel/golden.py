@@ -178,7 +178,9 @@ def _call_numpy_api(context: TestcaseKernel, golden_func, golden_parameters, out
     return results
 
 
-def _call_custom_golden(context: TestcaseKernel, func, device="cpu", golden_parameters=None):
+def _call_custom_golden(
+    context: TestcaseKernel, func, device="cpu", golden_parameters=None, *, original_output_dtypes=None
+):
     """自定义 golden 调用闭包（CPU/NPU 单实现，差异仅 device 字符串与数据形态）。
 
     CPU：context.input_arrays 直喂（零拷贝）、返回原样（numpy 契约）；
@@ -194,6 +196,8 @@ def _call_custom_golden(context: TestcaseKernel, func, device="cpu", golden_para
         ]
         t = nest_by_distribution(t, context.input_distribution)
     kwargs = _collect_dynamic_golden_kwargs(context)
+    if original_output_dtypes is not None:
+        kwargs["original_output_dtypes"] = original_output_dtypes
     if accepts_device(func):
         kwargs["device"] = device
     if golden_parameters and not accepts_var_keyword(golden_parameters):
@@ -346,6 +350,8 @@ def _invoke_golden(context: TestcaseKernel, golden_func, output_dtypes):
     were guarded, so under golden_mode=Promote the custom / torch / tf goldens
     ran on un-promoted bfloat16/float16 inputs (inaccurate "true value").
     """
+    # Cache layouts depend on the declared storage dtype even when the golden computes at higher precision.
+    original_output_dtypes = context.output_dtypes
     with _golden_mode(golden_mode(context, get_global_storage()), context):
         if isinstance(golden_func, type):
             return _invoke_class(context, golden_func)
@@ -357,7 +363,9 @@ def _invoke_golden(context: TestcaseKernel, golden_func, output_dtypes):
             return _call_torch_api(context, golden_func)
         if fw == "tf":
             return _call_tf_api(context, golden_func)
-        return _call_custom_golden(context, golden_func, "cpu", sig_params(golden_func))
+        return _call_custom_golden(
+            context, golden_func, "cpu", sig_params(golden_func), original_output_dtypes=original_output_dtypes
+        )
 
 
 def _builtin_golden_fallback(op_name):
@@ -424,7 +432,17 @@ def generate_npu_golden(context: TestcaseKernel, dev_id: int):
                 npu_invoke = lambda: _call_tf_api_npu(context, golden_func, dev_id)  # noqa: E731
             else:
                 _init_npu_device(dev_id)
-                npu_invoke = lambda: _call_custom_golden(context, golden_func, f"npu:{dev_id}", sig_params(golden_func))  # noqa: E731
+                original_output_dtypes = context.output_dtypes
+
+                def npu_invoke():
+                    return _call_custom_golden(
+                        context,
+                        golden_func,
+                        f"npu:{dev_id}",
+                        sig_params(golden_func),
+                        original_output_dtypes=original_output_dtypes,
+                    )
+
         # NPU 闭包已展平；回落 CPU 的 _invoke_golden 返回值未展平（裸数组/
         # 嵌套），与 _generate_golden 同款在此统一 flatten
         results = golden_flatten(

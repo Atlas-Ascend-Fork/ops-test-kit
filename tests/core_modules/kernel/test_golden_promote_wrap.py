@@ -95,6 +95,45 @@ def _mock_switches_promote():
 class TestKernelPromoteWrapCoversAllForms:
     """Under golden_mode=Promote, ALL dispatch forms must see promoted inputs."""
 
+    def test_custom_golden_receives_declared_output_dtypes(self, mock_get_plugin, mock_sw, mock_op_info):
+        """KvRmsNormRopeCache needs the physical cache dtype alongside promoted output dtypes."""
+        seen = {}
+
+        def golden(x, **kwargs):
+            seen.update(kwargs)
+            return x
+
+        mock_get_plugin.return_value = golden
+        mock_sw.return_value = _mock_switches_promote()
+        mock_op_info.return_value.info_of.return_value = {"inputs": []}
+        case = _make_testcase()
+
+        _generate_golden(case, ["float16"])
+
+        assert seen["output_dtypes"] == ("float32",)
+        assert seen["original_output_dtypes"] == ("float16",)
+        assert case.output_dtypes == ("float16",)
+
+    def test_npu_custom_golden_receives_declared_output_dtypes(self, mock_get_plugin, mock_sw, mock_op_info):
+        """Exercise the device closure directly so CPU fallback cannot hide missing metadata."""
+        seen = {}
+
+        def golden(x, device=None, original_output_dtypes=None):
+            seen.update(device=device, dtypes=original_output_dtypes)
+            return x
+
+        mock_get_plugin.return_value = golden
+        mock_sw.return_value = _mock_switches_promote()
+        mock_sw.return_value.golden_mode = "NPU"
+        mock_op_info.return_value.info_of.return_value = {"inputs": []}
+        case = _make_testcase()
+
+        with patch.object(_mod, "_init_npu_device"), patch.object(_mod.Invoke, "golden") as invoke:
+            invoke.side_effect = lambda *args, npu_invoke, **kwargs: npu_invoke()
+            _mod.generate_npu_golden(case, 0)
+
+        assert seen == {"device": "npu:0", "dtypes": ("float16",)}
+
     def test_golden_receives_promoted_float32(self, mock_get_plugin, mock_sw, mock_op_info):
         """Promote 模式下，custom golden 路径应收到提升后的 float32 输入。"""
         seen_dtypes = []
