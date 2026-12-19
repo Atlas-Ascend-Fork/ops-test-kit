@@ -209,6 +209,14 @@ python3 -m ttk kernel -i add.csv --rerun=precision_status
 # 复检：精度失败用例重跑 10 轮（每轮一行 __rc0..__rc9；带 --seed 时各轮为确定性互异输入、跨运行可复现）
 python3 -m ttk kernel -i add.csv --rerun=precision_status:10 --seed=42 -o recheck.csv
 
+# 统计复检（新精度 2.1 复检口径）：主测（cross_check 对竞品）失败用例重跑 200 轮，
+# 按逐轮 mare/mere/rmse 比值的 Bootstrap 中位数 95% 置信区间终判——CI 下限 ≤ 1.0
+# 且零执行失败轮 → 销账：主结果收敛行标记 RECHECK_PASS（区别于原生 PASS）、退出码
+# 放行；统计明细（逐路 median/CI/轮数）见 {输入用例文件名}_rc_summary.csv。逐轮原生 FAIL
+# 明细行保留在主结果中备查。注意：终判只对 cross_check 比值采样，非 cross_check
+# 标准的用例判 SKIP（不销账，逐轮原生状态入账）。
+python3 -m ttk kernel -i add.csv --rerun=precision_status:200 --seed=42 -o recheck.csv
+
 # 使用自定义 Golden 插件
 python3 -m ttk kernel -i add.csv --plugin /path/to/my_golden.py
 

@@ -12,7 +12,8 @@
 --rerun 多轮逐轮采集三方交叉校验（cross_check）的 mare/mere/rmse 三比值作为
 样本；对每路样本做 Bootstrap 有放回重采样（1000 次）取中位数；95% 置信区间
 取中位数集合的第 25 小 / 第 976 小（顺序统计量）。判定：任一比值 CI 下限
-> 1.0 → FAIL（NPU 系统性精度劣于三方）。单轮已确认的 NaN/Inf 不匹配也保留为 FAIL。
+ > 1.0 → FAIL（NPU 系统性精度劣于三方）。单轮已确认的 NaN/Inf 不匹配保留为 FAIL；
+存在执行失败轮（崩溃/生成异常）时样本不全、不销账，判 FAIL。
 
 纯 numpy、无 IO / 设备依赖，供 common/instance 统计复检聚合与单测共用。
 """
@@ -31,6 +32,7 @@ __all__ = [
     "CI_LOWER_ORDER",
     "CI_UPPER_ORDER",
     "RATIO_KEYS",
+    "iter_output_metrics",
     "RATIO_THRESHOLD",
     "RecheckCollector",
     "RecheckVerdict",
@@ -107,7 +109,7 @@ def _collect_ratio_samples(samples: list, mode: str, out_idx, metrics) -> None:
         samples.append((str(mode), int(out_idx), ratio, value))
 
 
-def _iter_output_metrics(precision_metrics):
+def iter_output_metrics(precision_metrics):
     """遍历单轮比对的模式、输出序号和 metrics 条目。
 
     兼容两种嵌套形状（按值是否为 metrics 条目分层判定）：
@@ -142,7 +144,7 @@ class RecheckCollector:
     def add_run(self, precision_metrics) -> None:
         self.total_rounds += 1
         samples = []
-        for mode, out_idx, metrics in _iter_output_metrics(precision_metrics):
+        for mode, out_idx, metrics in iter_output_metrics(precision_metrics):
             if metrics["standard"] != "cross_check":
                 continue
             # 特殊值位不参与比值统计，保留三方校验已确认的不匹配。
@@ -211,6 +213,14 @@ class RecheckCollector:
             paths = ", ".join(_path_label(mode, out_idx) for mode, out_idx in sorted(self._nan_inf_mismatches))
             mismatch_reason = f"{FAIL_REASONS['nan_inf_mismatch']}: {paths}"
             reason = f"{mismatch_reason}. {reason}" if reason else mismatch_reason
+        # 执行失败轮（崩溃/生成异常）不是精度噪声：样本不全的复检不可销账。
+        # 注意与"无比值样本轮"（NO_RATIO_SAMPLES，比对正常但非 cross_check 结构）
+        # 区分——后者不阻断销账。
+        blocking = {k: v for k, v in self.fail_markers.items() if k != "NO_RATIO_SAMPLES"}
+        if status == "PASS" and blocking:
+            status = "FAIL"
+            markers = ", ".join(f"{k}x{v}" for k, v in sorted(blocking.items()))
+            reason = f"recheck inconclusive: execution-failed round(s) present ({markers}); clearing not allowed"
         return RecheckVerdict(
             status,
             reason=reason,

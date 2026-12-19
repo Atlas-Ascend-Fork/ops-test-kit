@@ -331,6 +331,17 @@ class PerTokenQuantTestSpec:
 
 比较 NPU 输出、Golden、第三方（XPU）输出的误差比值。用法见 [三方交叉校验与性能采集](../tips/cross_check_guide.md)。
 
+### 统计复检（新精度 2.1 复检）
+
+主测（cross_check 对竞品）失败的用例可用 `--rerun=precision_status:N` 做统计复检：失败用例按轮数 N 展开多轮执行（各轮输入互异），逐轮收集各输出的 mare/mere/rmse 比值样本，组到齐后对每路（模式 × 输出 × 指标）做 Bootstrap 中位数 95% 置信区间判定。
+
+- **判定**：任一路 CI 下限 > 1.0（比值已按容差归一）→ FAIL（系统性劣化）；存在执行失败轮（崩溃/生成异常）→ FAIL（样本不全不销账）；否则 PASS。
+- **销账通道**：终判 PASS 时，主结果落一行 base 用例名的收敛行 `RECHECK_PASS`（区别于原生 PASS，审计可区分），退出码放行——逐轮的噪声 FAIL 被豁免；终判 FAIL 则收敛行 FAIL、计入失败。逐轮明细行恒直写主结果备查。
+- **终判明细**：写 `{输入用例文件名}_rc_summary.csv`（用例名/终判/原因/轮数/失败直方图/逐路 median 与 CI）。
+- **边界**：只对 cross_check 比值采样；非 cross_check 标准（close/mixed 等）无比值样本判 SKIP——不销账，逐轮原生状态入账。
+- **规范口径**：新精度 2.1 复检为 200 轮（各轮输入互异）：`--rerun=precision_status:200`。
+- **主测后导航**：主测出现 cross_check 精度 FAIL 时，摘要后自动打印 `[RECHECK-SUGGEST]` 提示块（候选用例按比值分级：贴阈疑似噪声/远超阈疑似系统性劣化；NaN/Inf 不匹配与三方不可用不提示），附可直接复制的 200 轮复检命令与终判产物位置。提示仅为导航，判定以复检终判为准；不改任何结构化输出（结果 csv 列与摘要表不变）。
+
 ### 公式
 
 ```

@@ -42,8 +42,8 @@ def test_no_rerun_targets_keeps_all(storage):
 
 @pytest.mark.parametrize(
     ("value", "expected"),
-    [("FAIL", True), ("PASS", False), ("0.9987", False)],
-    ids=["fail-value-is-rerun", "pass-value-is-skipped", "numeric-value-is-skipped"],
+    [("FAIL", True), ("PASS", False), ("RECHECK_PASS", False), ("0.9987", False)],
+    ids=["fail-value-is-rerun", "pass-value-is-skipped", "recheck-pass-is-skipped", "numeric-value-is-skipped"],
 )
 def test_precision_status_value_decides_rerun(storage, value, expected):
     storage.rerun_targets = ["precision_status"]

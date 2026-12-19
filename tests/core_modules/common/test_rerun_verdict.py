@@ -128,7 +128,8 @@ def test_summary_written_on_group_complete(storage, tmp_path):
     assert getattr(storage, "compare_method", None) is None  # Spec 路由 cross_check（无 CLI --compare）
     for k in range(3):
         inst._dispatch_result_row(_task(f"A__rc{k}"), _row(f"A__rc{k}"), _cross_check_metrics())
-    assert [r[0] for r in written] == ["A__rc0", "A__rc1", "A__rc2"]  # 明细不受影响
+    assert [r[0] for r in written] == ["A__rc0", "A__rc1", "A__rc2", "A"]  # 明细 3 行 + 收敛终判行
+    assert written[-1][2] == "RECHECK_PASS"  # 终判销账：主结果标记可区分于原生 PASS
     summary = _summary_rows(tmp_path)
     assert summary is not None
     assert len(summary) == 2  # 表头 + 1 终判行
@@ -183,7 +184,7 @@ def test_repeated_nan_inf_mismatch_keeps_summary_failed(storage, tmp_path, inclu
         name = f"A__rc{round_idx}"
         inst._dispatch_result_row(_task(name), _row(name), {"dyn": {0: metrics}})
 
-    assert [row[2] for row in written] == ["FAIL"] * 3
+    assert [row[2] for row in written] == ["FAIL"] * 3 + ["FAIL"]  # 明细轮 + 收敛终判行
     summary = _summary_rows(tmp_path)
     assert summary is not None
     row = dict(zip(*summary))
@@ -200,22 +201,27 @@ def test_no_samples_no_summary_row(storage, tmp_path):
     inst._dispatch_result_row(_task("A__rc1"), _row("A__rc1", status="FAILURE"), None)
     assert [r[0] for r in written] == ["A__rc0", "A__rc1"]
     assert _summary_rows(tmp_path) is None
-    assert inst.fail_count == 0
+    assert inst.fail_count == 2  # SKIP 回退：逐轮原生 FAILURE 入账，账本不漏
     assert inst._rerun_groups == {}
 
 
 def test_error_round_counts_as_failed_sample(storage, tmp_path):
-    """混合轮：成功轮采样，错误轮计失败直方图；终判按 CI 出。"""
+    """混合轮：成功轮采样，错误轮计失败直方图；执行失败轮非精度噪声，
+    样本不全不可销账——CI 过线也判 FAIL（保守语义，偶发崩溃属真风险）。"""
     inst, written = _stat_inst(storage, 3, tmp_path)
     inst._dispatch_result_row(_task("A__rc0"), _row("A__rc0"), _cross_check_metrics())
     inst._dispatch_result_row(_task("A__rc2"), _row("A__rc2", status="PROFILE_CRASH"), None)
     inst._dispatch_result_row(_task("A__rc1"), _row("A__rc1"), _cross_check_metrics())
     row = dict(zip(*_summary_rows(tmp_path)))
-    assert row["precision_status"] == "PASS"  # 2 有效轮比值 0.9 → CI 下限 < 1.0
+    assert row["precision_status"] == "FAIL"  # 有执行失败轮 → 不销账
     assert row["valid_rounds"] == "2"
     assert row["failed_rounds"] == "1"
     assert "PROFILE_CRASH" in row["fail_markers"]
+    assert "inconclusive" in row["reason"]
     assert "median" in row["recheck_metrics"]
+    assert written[-1][0] == "A"
+    assert written[-1][2] == "FAIL"  # 收敛行入 FAIL 账
+    assert inst.fail_count == 1
 
 
 def test_incomplete_group_logged_no_verdict(storage, tmp_path):
@@ -262,3 +268,144 @@ def test_summary_append_mode_matches_result_behavior(storage, tmp_path):
     rows = _summary_rows(tmp_path)
     assert len(rows) == 2  # 新表头 + 新终判行
     assert rows[0] == list(_RECHECK_SUMMARY_TITLES)
+
+
+def test_clearing_path_native_fail_rounds_exempted(storage, tmp_path):
+    """销账通道：逐轮原生 FAIL（精度噪声），但 CI 下限 < 1.0 → 终判 RECHECK_PASS，
+    退出码豁免（fail_count 不增），逐轮明细不重复入账。"""
+    inst, written = _stat_inst(storage, 3, tmp_path)
+    for k in range(3):
+        inst._dispatch_result_row(_task(f"A__rc{k}"), _row(f"A__rc{k}", status="FAIL"), _cross_check_metrics(mare=0.9))
+    assert written[-1][0] == "A"
+    assert written[-1][2] == "RECHECK_PASS"
+    assert inst.pass_count == 1  # 只记收敛行：1 用例 1 结论
+    assert inst.fail_count == 0  # 噪声轮豁免
+    row = dict(zip(*_summary_rows(tmp_path)))
+    assert row["precision_status"] == "PASS"
+
+
+def test_skip_group_replays_native_round_statuses(storage, tmp_path):
+    """无比值样本（非 cross_check 标准）判 SKIP：不销账、不掩盖，逐轮原生状态入账。"""
+    inst, written = _stat_inst(storage, 2, tmp_path)
+    metrics = {"dyn": {0: {"standard": "close", "result": {}}}}
+    inst._dispatch_result_row(_task("A__rc0"), _row("A__rc0", status="FAIL"), metrics)
+    inst._dispatch_result_row(_task("A__rc1"), _row("A__rc1", status="PASS"), metrics)
+    assert _summary_rows(tmp_path) is None  # SKIP 无终判行
+    assert inst.fail_count == 1
+    assert inst.pass_count == 1  # 回退原生逐轮入账
+    assert [r[0] for r in written] == ["A__rc0", "A__rc1"]  # SKIP 无收敛行
+
+
+def _main_mode_inst(storage, tmp_path):
+    """非复检模式（主测）实例。"""
+    storage.rerun_rounds = 1
+    storage.input_files = [str(tmp_path / "cases.csv")]
+    inst = _FakeInstance()
+    inst._rerun_stat_mode = False
+    inst.result_path = str(tmp_path / "result.csv")
+    inst._precision_status_idx = 2
+    written = []
+    inst.write_row = written.append
+    return inst, written
+
+
+def test_recheck_suggest_marks_borderline_cross_check_fail(storage, tmp_path, caplog):
+    """主测 cross_check 贴阈 FAIL → 进候选并在摘要后提示（强建议档）。"""
+    inst, _ = _main_mode_inst(storage, tmp_path)
+    inst._dispatch_result_row(_task("bn3d_x"), _row("bn3d_x", status="FAIL"), _cross_check_metrics(mare=1.2))
+    assert inst._recheck_suggest == {"bn3d_x": 1.2}
+    with caplog.at_level("WARNING"):
+        inst._print_recheck_suggestion()
+    text = caplog.text
+    assert "[RECHECK-SUGGEST]" in text
+    assert "bn3d_x" in text
+    assert "most likely sampling noise" in text
+    assert "statistical recheck" in text
+    assert "--rerun=precision_status:200" in text
+    assert "result_rc_summary.csv" in text
+
+
+def test_recheck_suggest_grades_systematic_suspect(storage, tmp_path, caplog):
+    """远超阈 FAIL → 弱提示档（疑似系统性劣化）。"""
+    inst, _ = _main_mode_inst(storage, tmp_path)
+    inst._dispatch_result_row(_task("big_bad"), _row("big_bad", status="FAIL"), _cross_check_metrics(mare=8.3))
+    with caplog.at_level("WARNING"):
+        inst._print_recheck_suggestion()
+    assert "most likely a real operator issue" in caplog.text
+    assert "most likely sampling noise" not in caplog.text
+
+
+def test_recheck_suggest_skips_non_cross_check_and_unavailable(storage, tmp_path, caplog):
+    """非 cross_check 标准 / 三方不可用 / 执行失败 / 复检轮自身均不进候选。"""
+    inst, _ = _main_mode_inst(storage, tmp_path)
+    inst._dispatch_result_row(
+        _task("close_fail"), _row("close_fail", status="FAIL"), {"dyn": {0: {"standard": "close", "result": {}}}}
+    )
+    inst._dispatch_result_row(
+        _task("tp_unavail"),
+        _row("tp_unavail", status="FAIL"),
+        {"dyn": {0: {"standard": "cross_check", "reason": "third_party unavailable", "result": {}}}},
+    )
+    inst._dispatch_result_row(_task("A__rc0"), _row("A__rc0", status="FAIL"), _cross_check_metrics(mare=9.9))
+    assert inst._recheck_suggest == {}
+    with caplog.at_level("WARNING"):
+        inst._print_recheck_suggestion()
+    assert "[RECHECK-SUGGEST]" not in caplog.text
+
+
+def test_recheck_suggest_pass_rows_not_marked(storage, tmp_path):
+    """PASS 行不入候选。"""
+    inst, _ = _main_mode_inst(storage, tmp_path)
+    inst._dispatch_result_row(_task("ok_case"), _row("ok_case", status="PASS"), _cross_check_metrics())
+    assert inst._recheck_suggest == {}
+
+
+def test_real_write_row_defers_and_counts_verdict_once(storage, tmp_path):
+    """不 stub write_row 的真实落盘路径：逐轮明细行写盘但不计数；终判收敛行
+    写盘且只入账一次；RECHECK_PASS 计入 PASS。"""
+    import csv as csv_mod
+
+    storage.rerun_rounds = 3
+    storage.input_files = [str(tmp_path / "cases.csv")]
+    inst = _FakeInstance()
+    inst._rerun_stat_mode = True
+    inst.result_path = str(tmp_path / "result.csv")
+    inst._detail = SimpleNamespace(metrics_idx=None)
+    inst.case_input_title = ("testcase_name", "op_name", "precision_status")
+    out = (tmp_path / "result.csv").open("w", newline="")
+    inst.result_csv_file = out
+    inst.result_csv_writer = csv_mod.writer(out)
+    inst._header_flushed = False
+    inst.write_row(("testcase_name", "op_name", "precision_status"))  # 表头首写解析状态列
+    for k in range(3):
+        inst._dispatch_result_row(_task(f"A__rc{k}"), (f"A__rc{k}", "add", "FAIL"), _cross_check_metrics(mare=0.9))
+    out.close()
+    rows = list(csv_mod.reader((tmp_path / "result.csv").open()))
+    names = [r[0] for r in rows]
+    assert names == ["testcase_name", "A__rc0", "A__rc1", "A__rc2", "A"]
+    assert rows[-1][2] == "RECHECK_PASS"
+    assert inst.pass_count == 1
+    assert inst.fail_count == 0
+
+
+def test_real_write_row_fail_verdict_counts_once(storage, tmp_path):
+    """真实落盘路径·终判 FAIL：收敛行只计一次 fail_count（不叠加逐轮明细）。"""
+    import csv as csv_mod
+
+    storage.rerun_rounds = 3
+    storage.input_files = [str(tmp_path / "cases.csv")]
+    inst = _FakeInstance()
+    inst._rerun_stat_mode = True
+    inst.result_path = str(tmp_path / "result.csv")
+    inst._detail = SimpleNamespace(metrics_idx=None)
+    inst.case_input_title = ("testcase_name", "op_name", "precision_status")
+    out = (tmp_path / "result.csv").open("w", newline="")
+    inst.result_csv_file = out
+    inst.result_csv_writer = csv_mod.writer(out)
+    inst._header_flushed = False
+    inst.write_row(("testcase_name", "op_name", "precision_status"))
+    for k in range(3):
+        inst._dispatch_result_row(_task(f"A__rc{k}"), (f"A__rc{k}", "add", "PASS"), _cross_check_metrics(mare=1.5))
+    out.close()
+    assert inst.fail_count == 1
+    assert inst.pass_count == 0

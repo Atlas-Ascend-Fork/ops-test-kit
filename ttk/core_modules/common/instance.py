@@ -29,6 +29,7 @@ __all__ = ["InstanceBase", "register_instance", "get_instance_by_name"]
 import copy
 import csv
 import logging
+import math
 import multiprocessing
 import os
 import re
@@ -48,6 +49,7 @@ from ttk.switches import get_global_storage
 from ...utilities import VERSION, cpu_count, render_table
 from .comparison import compare_batch_consistency
 from .comparison.recheck import RecheckCollector
+from .comparison.registry import FAIL_REASONS
 from .comparison.ulp import COMPARE_DETAIL_HEADER, iter_detail_rows, pop_ulp_payloads
 from .device import DSMI_HEALTH_STATE, DSMIInterface
 from .process import ProcessGroup, SimpleCommandProcess, Task, TaskKeeper
@@ -221,6 +223,8 @@ class InstanceBase(metaclass=ABCMeta):
         # isinstance 守卫对齐 CLI 契约（int），跳过 MagicMock 自动属性
         _rerun_rounds = getattr(self.switches, "rerun_rounds", 1)
         self._rerun_groups: Dict[str, dict] = {}
+        self._rc_deferred: Dict[str, list] = {}
+        self._recheck_suggest: Dict[str, float] = {}
         self._recheck_summary_file = None
         self._recheck_summary_writer = None
         self._recheck_summary_path = ""
@@ -727,13 +731,24 @@ class InstanceBase(metaclass=ABCMeta):
 
         getattr 门控兼容不经 __init__ 的调度桩（_DispatchHarness 直接绑定基类方法）。"""
         self.write_row(row)
+        # 调度桩只绑定部分方法：提示候选收集属增强能力，缺方法时静默跳过
+        mark_candidate = getattr(self, "_maybe_mark_recheck_candidate", None)
+        if mark_candidate is not None:
+            mark_candidate(row, metrics)
         if not getattr(self, "_rerun_stat_mode", False):
             return
         match = _RC_ROUND_RE.match(getattr(task.testcase, "testcase_name", "") or "")
         if match is None:
             return
-        group = self._rerun_groups.setdefault(match.group("base"), {"count": 0, "collector": RecheckCollector()})
+        group = self._rerun_groups.setdefault(
+            match.group("base"), {"count": 0, "collector": RecheckCollector(), "last_row": None}
+        )
         group["count"] += 1
+        group["last_row"] = row
+        # 逐轮原生状态暂存（供 SKIP/中断回退入账），与 write_row 计数解耦
+        idx = getattr(self, "_precision_status_idx", None)
+        if idx is not None and idx < len(row):
+            self._rc_deferred.setdefault(match.group("base"), []).append(str(row[idx]).upper())
         if metrics is not None:
             group["collector"].add_run(metrics)
         else:
@@ -741,15 +756,78 @@ class InstanceBase(metaclass=ABCMeta):
         if group["count"] >= (getattr(self.switches, "rerun_rounds", 1) or 1):
             self._finalize_rerun_group(match.group("base"))
 
-    def _finalize_rerun_group(self, base: str) -> None:
-        """全轮到齐后将复检终判行写入 {原始文件名}_rc_summary.csv。
+    def _maybe_mark_recheck_candidate(self, row: tuple, metrics) -> None:
+        """主测阶段标记统计复检（新精度 2.1）候选：cross_check 标准且精度失败、
+        非 NaN/Inf 与三方不可用的用例，记下其最大归一化比值供摘要区分级提示。
+        复检轮自身（统计模式）不入候选。"""
+        if getattr(self, "_rerun_stat_mode", False):
+            return
+        idx = getattr(self, "_precision_status_idx", None)
+        if idx is None or idx >= len(row) or metrics is None:
+            return
+        if str(row[idx]).upper() not in {"FAIL", "FAILURE"}:
+            return
+        name = str(row[0]) if row else ""
+        if not name or _RC_ROUND_RE.match(name):
+            return
+        max_excess = _cross_check_max_excess(metrics)
+        if max_excess is not None and max_excess >= 0:
+            self._recheck_suggest[name] = max(self._recheck_suggest.get(name, 0.0), max_excess)
 
-        缺少比值样本且未确认 NaN/Inf 不匹配时判 SKIP，只记 debug 日志。
-        """
+    def _print_recheck_suggestion(self) -> None:
+        """摘要后提示统计复检（新精度 2.1）：贴阈 FAIL 疑似抽样噪声 → 建议 200 轮
+        复检；远超阈 → 系统性劣化嫌疑，建议优先查实现。纯日志文本，不动任何
+        结构化输出（结果 csv 列 / 摘要表均不变）。"""
+        if not getattr(self, "_recheck_suggest", None):
+            return
+        borderline = sorted(n for n, r in self._recheck_suggest.items() if r <= _RECHECK_NOISE_RATIO)
+        suspect = sorted(n for n, r in self._recheck_suggest.items() if r > _RECHECK_NOISE_RATIO)
+        seed = getattr(self.switches, "random_seed", None)
+        out_path = self.result_path or "<result.csv>"
+        stem, ext = os.path.splitext(out_path)
+        recheck_out = f"{stem}_recheck{ext or '.csv'}"
+        cli_name = {"framework-api": "e2e"}.get(self.name, self.name)
+        cmd = (
+            f"python3 -m ttk {cli_name} -i {out_path} --rerun=precision_status:200"
+            + (f" --seed {seed}" if seed is not None else "")
+            + f" -o {recheck_out}"
+        )
+        lines = [
+            f"[RECHECK-SUGGEST] {len(self._recheck_suggest)} case(s) failed precision check (cross_check). "
+            "Assessment & suggested action:",
+        ]
+        for name in borderline:
+            lines.append(
+                f"  {name}: most likely sampling noise (reduction-order rounding, "
+                f"{self._recheck_suggest[name]:.3g}x over threshold), not an operator defect "
+                "-- run a statistical recheck to confirm"
+            )
+        for name in suspect:
+            lines.append(
+                f"  {name}: most likely a real operator issue ({self._recheck_suggest[name]:.3g}x over "
+                "threshold) -- debug the implementation directly; a statistical recheck can rule out noise first"
+            )
+        lines += [
+            f"  Recheck command (200 rounds, distinct inputs, Bootstrap median-CI verdict): {cmd}",
+            f"  Verdict: see {os.path.basename(stem)}_rc_summary.csv -- CI lower bound <= 1.0 means cleared "
+            "(RECHECK_PASS). This hint is navigation only; the recheck verdict is the decision.",
+        ]
+        logging.warning("\n" + "\n".join(lines))
+
+    def _finalize_rerun_group(self, base: str) -> None:
+        """全轮到齐后终判：{原始文件名}_rc_summary.csv 落统计行，主结果 csv 落
+        收敛行（base 名 + RECHECK_PASS/FAIL）统一入账。
+
+        终判语义（新精度 2.1 复检）：PASS（含执行零失败轮）→ 销账，逐轮噪声 FAIL
+        豁免；FAIL → 收敛行计入 fail_count。无比值样本（SKIP）时不改变判定语义，
+        延迟的逐轮状态回退按原生逐轮入账。明细行恒直写（审计留痕）。"""
         group = self._rerun_groups.pop(base)
         verdict = group["collector"].finish(getattr(self.switches, "random_seed", None), base)
+        deferred = self._rc_deferred.pop(base, [])
         if verdict.status == "SKIP":
             logging.debug("[%s] rerun recheck no samples: %s", base, verdict.reason)
+            for status in deferred:
+                self._account_status(status, (base,))
             return
         self._write_recheck_summary_row(
             (
@@ -763,11 +841,28 @@ class InstanceBase(metaclass=ABCMeta):
                 verdict.metrics_payload(),
             )
         )
-        if verdict.status == "FAIL":
-            # 终判计入退出码（bridge 按 fail_count 收口）：逐轮行全 PASS
-            # 但 CI 下限 > 1.0 时仍算失败
-            self.fail_count += 1
+        self._write_verdict_row(base, group.get("last_row"), verdict)
         logging.info("[%s] rerun recheck verdict: %s", base, verdict.summary_line())
+
+    def _write_verdict_row(self, base: str, last_row, verdict) -> None:
+        """主结果 csv 的收敛行：base 名 + RECHECK_PASS（销账）或 FAIL。
+
+        入账与写盘分离：入账由本函数直接 _account_status（RECHECK_PASS→pass、
+        FAIL→fail，退出码收口），写盘经 write_row 但借 _writing_verdict_row
+        免计数——既保证计数唯一来源，也让不写盘的调度桩（UT harness）仍入账。"""
+        status = "RECHECK_PASS" if verdict.status == "PASS" else "FAIL"
+        if last_row is None or self._precision_status_idx is None:
+            self._account_status(status, (base,))
+            return
+        row = list(last_row)
+        row[0] = base
+        row[self._precision_status_idx] = status
+        self._account_status(status, tuple(row))
+        self._writing_verdict_row = True
+        try:
+            self.write_row(tuple(row))
+        finally:
+            self._writing_verdict_row = False
 
     def _write_recheck_summary_row(self, row: tuple) -> None:
         """终判行落 {原始文件名}_rc_summary.csv（首个终判到达时惰性建文件）。"""
@@ -810,7 +905,8 @@ class InstanceBase(metaclass=ABCMeta):
         return "RUN_FAILURE"
 
     def _log_incomplete_rerun_groups(self) -> None:
-        """cleanup 提示：轮数不齐的组无统计终判（明细行已正常落盘）。"""
+        """cleanup 提示：轮数不齐的组无统计终判；延迟的逐轮状态回退按原生逐轮
+        入账（明细行已正常落盘），保证摘要计数不漏。"""
         for base in list(self._rerun_groups):
             group = self._rerun_groups.pop(base)
             logging.warning(
@@ -818,6 +914,10 @@ class InstanceBase(metaclass=ABCMeta):
                 base,
                 group["count"],
             )
+        for base, statuses in self._rc_deferred.items():
+            for status in statuses:
+                self._account_status(status, (base,))
+        self._rc_deferred.clear()
 
     def _resolve_column_idx(self, name: str) -> Optional[int]:
         """按结果表头定位列索引（open_output 后 case_result_titles 恒就绪）。"""
@@ -1095,6 +1195,7 @@ class InstanceBase(metaclass=ABCMeta):
                 )
             )
         logging.info("\n" + render_table(lines))
+        self._print_recheck_suggestion()
 
     def _log_batch_execution_mode(self, *, before_execution=False):
         """Warn before dispatch; leave the phase-two handoff at the end of execution."""
@@ -1521,7 +1622,36 @@ class InstanceBase(metaclass=ABCMeta):
         if idx is None or idx >= len(row):
             return
         status = str(row[idx]).upper()
-        if status == "PASS":
+        # 统计复检（--rerun 多轮）的逐轮明细行是判定素材而非结论：不计数（状态暂存
+        # 在 _dispatch_result_row 进 _rc_deferred），组终判时统一入账（RECHECK_PASS
+        # 销账 / FAIL 收敛行 / SKIP 回退逐轮原生入账），避免噪声轮直接打红退出码
+        # 并与终判重复计数。
+        if getattr(self, "_rerun_stat_mode", False):
+            if getattr(self, "_writing_verdict_row", False):
+                # 收敛终判行：入账已在 _write_verdict_row 完成，此处只留日志锚点
+                logging.info(f"Testcase {row[0]} finished: precision_status={status}")
+                return
+            if self._rc_base_of_row(row) is not None:
+                name = (
+                    str(row[0])
+                    if self.case_input_title and self.case_input_title[0] == "testcase_name"
+                    else "<unknown>"
+                )
+                logging.info(f"Testcase {name} finished: precision_status={status} (recheck round, deferred)")
+                return
+        self._account_status(status, row)
+
+    def _rc_base_of_row(self, row: tuple):
+        """识别复检逐轮明细行（{base}__rc{k} 命名），返回 base 名；非复检行返回 None。"""
+        if not self.case_input_title or self.case_input_title[0] != "testcase_name" or not row:
+            return None
+        match = _RC_ROUND_RE.match(str(row[0]))
+        return match.group("base") if match else None
+
+    def _account_status(self, status: str, row: tuple) -> None:
+        """摘要计数 + 主日志锚点。RECHECK_PASS 为复检销账行：计入 PASS 但状态列
+        与原生 PASS 可区分（csv 审计可追溯）。"""
+        if status in _PASS_STATUSES:
             self.pass_count += 1
         elif status in {"FAIL", "FAILURE", "PROFILE_CRASH", "COMPILE_FAILURE", "TIMEOUT"} or status.startswith(
             ("CRASHED AT PROFILING STAGE:", "ERROR:")
@@ -1530,7 +1660,11 @@ class InstanceBase(metaclass=ABCMeta):
         else:
             self.other_count += 1
         # 用例完成行（主日志检索锚点：grep 用例名即得结论）
-        name = str(row[0]) if self.case_input_title and self.case_input_title[0] == "testcase_name" else "<unknown>"
+        name = (
+            str(row[0])
+            if row and self.case_input_title and self.case_input_title[0] == "testcase_name"
+            else "<unknown>"
+        )
         logging.info(f"Testcase {name} finished: precision_status={status}")
 
     # ═══ 调度循环内件 ═══
@@ -1722,6 +1856,43 @@ class InstanceBase(metaclass=ABCMeta):
 
 
 _RC_ROUND_RE = re.compile(r"^(?P<base>.+)__rc(?P<k>\d+)$")
+# 归一化比值 ≤ 该值视为贴阈（抽样噪声嫌疑大）；超过则疑似系统性劣化
+_RECHECK_NOISE_RATIO = 2.0
+# "已通过"状态集合（RECHECK_PASS=复检销账通过）：_account_status 入账与
+# _check_testcase_rerun 圈选共用，避免两处分叉
+_PASS_STATUSES = ("PASS", "RECHECK_PASS")
+
+
+def _cross_check_max_excess(metrics):
+    """从一轮比对 metrics 提取 cross_check 最大**超阈倍数**（比值/配置阈值）。
+
+    阈值无关的分级会误判：cross_check 各级阈值 mare 5.0/2.0(L1/L2)，比值 6 在
+    L1 刚贴阈 FAIL、在 L2 已是远超——按"超阈几倍"分级才对齐"贴阈"语义。
+    返回：None=无 cross_check 比值（不入候选）；-1.0=否决项（NaN/Inf 不匹配或
+    三方不可用，非噪声形态）；否则为最大超阈倍数（缺 config 时按阈值 1.0 即
+    原生比值）。提示性能力，结构异常返回 None。"""
+    from .comparison.recheck import RATIO_KEYS, iter_output_metrics
+
+    try:
+        max_excess = None
+        for _mode, _out_idx, metric in iter_output_metrics(metrics):
+            if metric.get("standard") != "cross_check":
+                continue
+            if metric.get("reason") in (FAIL_REASONS["nan_inf_mismatch"], "third_party unavailable"):
+                return -1.0
+            result = metric.get("result") or {}
+            config = metric.get("config") or {}
+            for key in RATIO_KEYS:
+                value = result.get(key)
+                if not isinstance(value, (int, float)) or math.isnan(value):
+                    continue
+                threshold = config.get(key) or 1.0
+                excess = value / threshold
+                max_excess = excess if max_excess is None else max(max_excess, excess)
+        return max_excess
+    except Exception:  # noqa: BLE001  # 结构异常不入候选
+        return None
+
 
 # rc_summary.csv 固定统计列（统计口径自洽，不借用 result schema）
 _RECHECK_SUMMARY_TITLES = (
@@ -1755,7 +1926,7 @@ def _check_testcase_rerun(testcase_struct: TestcaseBase) -> bool:
                 try:
                     float(original_result)
                 except Exception:
-                    if original_result not in ("PASS",):
+                    if original_result not in _PASS_STATUSES:
                         return True
             else:
                 raise RuntimeError(f"Unsupported rerun targets: {title}")

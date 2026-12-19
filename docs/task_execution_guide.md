@@ -60,7 +60,7 @@ python3 -m ttk list -i cases.xlsx --sheet Sheet2     # 预览 Excel（指定工�
 | `--exclude-operator` | `--no-op` | 无 | 排除算子名 | `--no-op concat_d` |
 | `--priority` | | 无 | 按优先级筛选（单值/闭区间/开放上界） | `--priority=1-3` |
 | `--provider` | | 无 | 三方 provider 过滤（如 torch/tf） | `--provider torch` |
-| `--rerun` | | 无 | 重跑失败项（四通路支持）。值语法 `COLUMNS[:N]`：`N` 为复检轮数（默认 1，上限 1000——超出时告警并按 1000 执行）；只给轮数（`--rerun=10`）为全量复检——不按列圈选，全部用例 × N 轮（可直接用普通用例 CSV）。多轮时每轮一行（`__rc0`..`__rc{N-1}` 名字后缀，保留命名），复检全 PASS 才算通过 | `--rerun=precision_status:10` |
+| `--rerun` | | 无 | 重跑失败项（四通路支持）。值语法 `COLUMNS[:N]`：`N` 为复检轮数（默认 1，上限 1000——超出时告警并按 1000 执行）；只给轮数（`--rerun=10`）为全量复检——不按列圈选，全部用例 × N 轮（可直接用普通用例 CSV）。多轮时每轮一行明细（`__rc0`..`__rc{N-1}` 名字后缀，保留命名）；组到齐后按 Bootstrap 中位数 95% 置信区间出统计终判（CI 下限 ≤ 1.0 且零执行失败轮 → PASS），主结果落一行 base 名的收敛行：销账为 `RECHECK_PASS`（逐轮噪声 FAIL 豁免、退出码放行），否则 `FAIL`；终判统计行另写 `{输入用例文件名}_rc_summary.csv`（逐路 median/CI/轮数） | `--rerun=precision_status:10` |
 | `--config` | | 无 | ttk 配置 YAML 路径 | `--config ttk.conf.yaml` |
 
 ### 2. 设备与并行
