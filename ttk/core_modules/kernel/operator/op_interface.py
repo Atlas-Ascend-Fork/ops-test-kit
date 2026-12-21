@@ -30,6 +30,7 @@ import numpy
 from ttk.switches import get_global_storage
 
 from ....utilities import (
+    GE_TILING_DTYPE_ALIAS,
     Singleton,
     ceil_div,
     deep_flatten,
@@ -39,6 +40,7 @@ from ....utilities import (
     kernel_debug_compile_enabled,
     lcm,
     resolve_numpy_dtypes,
+    to_ge_tiling_dtype,
 )
 from ..compile.common import REGBASE_V2_SOURCE_DEBUG_OPTION
 from ..compile.result import BinaryCompilationResult, DynamicCompilationResult
@@ -204,13 +206,11 @@ class OperatorInterface(metaclass=Singleton):
     #   float64 → OPTILING_FAILURE + 日志 "data_type not support [DT_UNDEFINED]"
     #   double  → PASS, tilingKey 1020
     # 这类失败形态极易被误判成"算子不支持该 dtype", 故在喂给 tiling 前统一归一。
-    _GE_TILING_DTYPE_ALIAS = {"float64": "double"}
+    _GE_TILING_DTYPE_ALIAS = GE_TILING_DTYPE_ALIAS
 
     @classmethod
     def _ge_tiling_dtype(cls, dtype):
-        if isinstance(dtype, (tuple, list)):
-            return type(dtype)(cls._ge_tiling_dtype(d) for d in dtype)
-        return cls._GE_TILING_DTYPE_ALIAS.get(dtype, dtype)
+        return to_ge_tiling_dtype(dtype)
 
     @classmethod
     def _build_tensor_dict(cls, shape, ori_shape, dtype, fmt, ori_fmt, range_):

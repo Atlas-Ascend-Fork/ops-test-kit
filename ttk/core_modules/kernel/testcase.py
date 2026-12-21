@@ -37,6 +37,7 @@ from ...utilities import (
     promote_scalar_shapes,
     shape_numel,
     split_distribution,
+    to_ge_tiling_dtype,
 )
 from ...utilities.container import flatten_by_distribution
 from ..common.testcase import TestcaseBase
@@ -835,7 +836,7 @@ class TestcaseKernel(TestcaseBase):
                                 "shape": sub_shape,
                                 "ori_shape": ori_shape_val,
                                 "range": range_val,
-                                "dtype": dtype_val,
+                                "dtype": to_ge_tiling_dtype(dtype_val),
                                 "format": fmt_val,
                                 "ori_format": ori_fmt_val,
                             }
@@ -847,7 +848,7 @@ class TestcaseKernel(TestcaseBase):
                         "shape": shape,
                         "ori_shape": get(ori_shapes, idx),
                         "range": get(ranges, idx),
-                        "dtype": get(dtypes, idx),
+                        "dtype": to_ge_tiling_dtype(get(dtypes, idx)),
                         "format": get(formats, idx),
                         "ori_format": get(ori_formats, idx),
                     }
@@ -1816,6 +1817,17 @@ class TestcaseKernel(TestcaseBase):
     def _auto_set_inplace_indexes(self):
         from .info_keeper import OpInfoKeeper
 
+        if self.output_inplace_indexes:
+            # 用例显式书写的 output_inplace_indexes 与自动推断的 inplace_indices 同语义
+            # （顶层输出序号 → 顶层输入槽号）, 统一在此展开为展平输入槽号, 供 golden
+            # 侧按展平输出槽直接索引消费。否则多成员 TensorList 输出只有首个成员被
+            # 别名到输入, 形成"部分原地"被 _alloc_output_hbm 拒掉(ScatterList /
+            # ForeachXxxInplace 等原地+ParamType(DYNAMIC)算子)。
+            top_ipt_size = len(self.input_distribution) if self.input_distribution else len(self.input_dtypes or ())
+            self.output_inplace_indexes = tuple(
+                self._expand_indices(top_ipt_size, self.tensor_list_distribution, list(self.output_inplace_indexes))
+            )
+            return
         op_info = OpInfoKeeper().info_of(self.op_name)
         if op_info and not self.output_inplace_indexes:
             inputs = [ipt["name"] for ipt in op_info["inputs"]]

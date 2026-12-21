@@ -84,6 +84,22 @@ DTYPE_PROMOTE_MAP: Dict[str, str] = {
     "hifloat8": "float32",
 }
 
+# GE op_tiling / TBE impl 词表用 CANN 命名（"double"），与 ttk 的 numpy 风格 canonical
+# 名（"float64"）不一致：直接喂 "float64" 会被解析成 DT_UNDEFINED（tiling 侧）或
+# DTYPE_MAP.get(...) 返回 None 后下标崩溃（TBE impl 的 get_dtype_fmt_option 链）。
+# 喂给 GE/TBE 前统一归一。
+GE_TILING_DTYPE_ALIAS: Dict[str, str] = {"float64": "double"}
+
+
+def to_ge_tiling_dtype(dtype):
+    """把 ttk canonical dtype 名归一到 GE/TBE 词表（嵌套结构递归，非字符串原样返回）。"""
+    if isinstance(dtype, (tuple, list)):
+        return type(dtype)(to_ge_tiling_dtype(d) for d in dtype)
+    if isinstance(dtype, str):
+        return GE_TILING_DTYPE_ALIAS.get(dtype, dtype)
+    return dtype
+
+
 DTYPE_WIDTH_MAP = {
     "complex32": 4,
     "complex64": 8,
