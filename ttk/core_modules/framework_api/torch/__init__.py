@@ -67,6 +67,16 @@ class TorchAdapter(FrameworkAdapter):
         logging.info("[E2E] eager aclnn compile mode: %s", "binary reuse (-b)" if binary else "online (-b=false)")
         torch_npu.npu.set_compile_mode(jit_compile=not binary)
 
+    def run_eager(self, ctx, **kwargs):
+        limit = getattr(ctx.switches, "core_limit", None)
+        if not limit or not ctx.backend.is_npu():
+            return super().run_eager(ctx, **kwargs)
+
+        from .graph_runner import core_limit_context
+
+        with core_limit_context(limit, ctx.dev_id):
+            return super().run_eager(ctx, **kwargs)
+
     def run_graph(
         self,
         ctx,

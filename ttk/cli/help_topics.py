@@ -108,7 +108,7 @@ interplay:
   golden_api CSV column "disable" suppresses per-case (e2e; also SKIP).""",
     },
     "core-limit": {
-        "title": "--core-limit — cap cores visible to compilation",
+        "title": "--core-limit — cap cores visible to compilation and Torch NPU execution",
         "body": """\
 applies to: kernel / geir / e2e (same flag, different layer; not aclnn)
 
@@ -122,8 +122,16 @@ semantics:
   kernel: caps the core count visible to op tiling (tiling re-splits
           block_dim accordingly)
   geir:   caps GE graph compilation (ge.aicoreNum / ge.vectorcoreNum)
-  e2e:    caps GE graph compilation (ge.aicoreNum); graph modes only
-          (-c/-d/--aclgraph), no effect in eager mode
+  e2e:    GE graph compilation (-c/-d), Torch NPU eager and --aclgraph
+          (including metadata preprocessing on the current stream)
+
+Torch NPU eager and --aclgraph require torch_npu >= 2.6.
+Minimum versions by branch (eager / --aclgraph):
+  2.6: 2.6.0.post3 / 2.6.0.post5
+  2.7: 2.7.1 / 2.7.1.post2
+  2.8: 2.8.0 / 2.8.0.post2
+  2.9-2.12: first stable release of each branch for both modes
+  Check PyTorch, CANN and device compatibility separately.
 
 interplay:
   validated against physical core counts at startup

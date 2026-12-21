@@ -175,8 +175,25 @@ python3 -m ttk e2e -i torch_cases.csv --run=5            # 执行次数（默认
 | `-c` / `-d` | | torch / tf / onnx | 图模式静态 / 动态编译；tf 不支持 `-1` 动态槽；onnx 的 om 恒为静态图，`-d` 报错 | 关闭 |
 | `--aclgraph` | | torch | ACLGraph 图捕获模式，编译模式随 `-b`；tf 告警跳过，onnx 报错 | 关闭 |
 | `--binary` | `-b` | torch | 复用预编译产物（eager / GE 图 / aclgraph 均生效），`-b=false` 恢复在线编译 | 开启 |
-| `--core-limit` | | torch | 核数上限：`N` 限 AI 核，`a,v` 分限 AI / Vector 核（如 `2,32`）；eager 不支持 | 无 |
+| `--core-limit` | | torch | 核数上限：`N` 限 AI 核，`a,v` 分限 AI / Vector 核（如 `2,32`）；支持 eager 和 ACLGraph | 无 |
 | `--super-kernel` | | torch | SuperKernel 编译流程（功能验证），需搭配 `-c` / `-d` / `--aclgraph` | 关闭 |
+
+**Torch NPU 使用 `--core-limit` 的版本要求**
+
+Torch NPU 的 eager 和 ACLGraph 控核要求 `torch_npu >= 2.6`，各分支最低补丁版本见下表。
+
+eager 和 metadata 预处理通过 `torch.npu.set_stream_limit` 和 `get_stream_limit` 设置、恢复当前流的核数。
+`--aclgraph` 还需要 `torch_npu.npu.npugraph_ex.scope.limit_core_num` 控制图内算子。
+
+| 分支 | eager | `--aclgraph` |
+| --- | --- | --- |
+| 2.6 | `2.6.0.post3` | `2.6.0.post5` |
+| 2.7 | `2.7.1` | `2.7.1.post2` |
+| 2.8 | `2.8.0` | `2.8.0.post2` |
+| 2.9 至 2.12 | 各分支首个正式版 | 各分支首个正式版 |
+
+请按分支选择与 PyTorch、CANN 和设备型号匹配的版本，并遵守 TTK 的依赖约束。
+例如，`2.7.1` 支持 eager 控核，搭配 `--aclgraph` 时需升级到该分支的 `2.7.1.post2` 或更高补丁版。
 
 onnx 用例性能数据由 msprof 采集：`eager_device_perf_us` 为单轮耗时，`kernel_details` 为 avg/max/min/calls 明细；`--task-prof=false` 或 msprof 不可用时留空（`----`），详见[性能测试](../performance_testing_guide.md)。
 

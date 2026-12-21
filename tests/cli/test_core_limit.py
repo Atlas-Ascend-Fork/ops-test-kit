@@ -191,7 +191,7 @@ def test_aclgraph_core_limit_scopes_preprocess_and_captured_model(monkeypatch):
         raising=False,
     )
 
-    with graph_execution._aclgraph_core_limit_context((1, None), 0):
+    with graph_execution.core_limit_context((1, None), 0):
         events.append(("preprocess",))
 
     model = graph_execution._AclGraphCoreLimitModel(torch.nn.Identity(), (1, 2), 0)
@@ -203,3 +203,77 @@ def test_aclgraph_core_limit_scopes_preprocess_and_captured_model(monkeypatch):
         ("enter", 1, 2),
         ("exit", 1, 2),
     ]
+
+
+@pytest.mark.parametrize(("limit", "npu"), [((8, 16), True), (None, True), ((8, 16), False)])
+def test_torch_eager_scope(monkeypatch, limit, npu):
+    from ttk.core_modules.framework_api.adapter import FrameworkAdapter
+    from ttk.core_modules.framework_api.torch import TorchAdapter, graph_runner
+
+    ctx = SimpleNamespace(
+        dev_id=0, backend=SimpleNamespace(is_npu=lambda: npu), switches=SimpleNamespace(core_limit=limit)
+    )
+    active = bool(limit and npu)
+
+    events = []
+
+    @contextmanager
+    def scope(pair, device):
+        events.append((pair, device))
+        try:
+            yield
+        finally:
+            events.append("exit")
+
+    def run(self, ctx, **kwargs):
+        events.append("preprocess")
+        raise ValueError("preprocess")
+
+    monkeypatch.setattr(graph_runner, "core_limit_context", scope)
+    monkeypatch.setattr(FrameworkAdapter, "run_eager", run)
+    with pytest.raises(ValueError, match="preprocess"):
+        TorchAdapter.__new__(TorchAdapter).run_eager(ctx)
+    assert events == ([(limit, 0), "preprocess", "exit"] if active else ["preprocess"])
+
+
+def _npu_available() -> bool:
+    try:
+        import torch_npu  # noqa: F401
+
+        return torch.npu.is_available()
+    except (ImportError, OSError, RuntimeError):
+        return False
+
+
+@pytest.mark.device
+@pytest.mark.skipif(not _npu_available(), reason="requires an available Ascend NPU")
+def test_npu_stream_limit_roundtrip():
+    from ttk.core_modules.framework_api.torch import graph_runner
+
+    device = torch.npu.current_device()
+    stream = torch.npu.current_stream(device)
+
+    def read():
+        limits = torch.npu.get_stream_limit(stream)
+        return limits["cube_core_num"], limits["vector_core_num"]
+
+    original = read()
+    props = torch.npu.get_device_properties(device)
+    ai = min(8, props.cube_core_num)
+    vec = min(16, props.vector_core_num)
+    half = (max(1, ai // 2), max(1, vec // 2))
+    inner = (max(1, ai // 4), max(1, vec // 4))
+
+    def preprocess(pair):
+        expected = graph_runner._resolve_aclgraph_core_limit(pair, device)
+        with graph_runner.core_limit_context(pair, device):
+            assert read() == expected
+            with graph_runner.core_limit_context(inner, device):
+                assert read() == inner
+            assert read() == expected
+            raise ValueError("preprocess")
+
+    for pair in ((ai, vec), half, (ai, None), (None, vec)):
+        with pytest.raises(ValueError, match="preprocess"):
+            preprocess(pair)
+        assert read() == original

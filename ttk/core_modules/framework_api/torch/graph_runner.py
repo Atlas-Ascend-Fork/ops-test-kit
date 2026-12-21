@@ -158,12 +158,33 @@ def _resolve_aclgraph_core_limit(core_limit, dev_id):
     )
 
 
-def _aclgraph_core_limit_context(core_limit, dev_id):
-    """Limit eager companion calls (for example metadata) on the active stream."""
+@contextmanager
+def _eager_stream_core_limit_context(ai_limit, vec_limit):
+    """Eager 流限核上下文：对当前流直接设置/恢复 AIC、AIV 资源限制。"""
+    stream = torch.npu.current_stream()
+    origin = torch.npu.get_stream_limit(stream)
+    torch.npu.set_stream_limit(stream, ai_limit, vec_limit)
+    try:
+        yield
+    finally:
+        origin_ai = origin.get("cube_core_num", -1)
+        origin_vec = origin.get("vector_core_num", -1)
+        if origin_ai > 0 and origin_vec > 0:
+            torch.npu.set_stream_limit(stream, origin_ai, origin_vec)
+        elif hasattr(torch.npu, "reset_stream_limit"):
+            torch.npu.reset_stream_limit(stream)
+
+
+def core_limit_context(core_limit, dev_id):
+    """Limit cores on the active stream for eager execution and graph preprocessing."""
     resolved = _resolve_aclgraph_core_limit(core_limit, dev_id)
     if resolved is None:
         return nullcontext()
     ai_limit, vec_limit = resolved
+    if hasattr(torch.npu, "set_stream_limit") and hasattr(torch.npu, "get_stream_limit"):
+        # scope.limit_core_num 的 eager 行为随 torch_npu 版本漂移，统一走显式流限
+        # 保证不同版本下 eager随路调用（metadata）与 eager 执行均受 --core-limit 约束。
+        return _eager_stream_core_limit_context(ai_limit, vec_limit)
     return _get_aclgraph_scope().limit_core_num(ai_limit, vec_limit)
 
 
@@ -746,7 +767,7 @@ def execute_graph(
     args, kwargs = prepare_device_args(testcase, backend, dev_id, plan, raw_inputs, graph_mode=True)
     round_reset = _resolve_generator_round_reset(args, kwargs, backend, dev_id, testcase, is_aclgraph)
     # Companion operators such as metadata run eagerly before ACLGraph capture.
-    with _aclgraph_core_limit_context(switches.core_limit if is_aclgraph else None, dev_id):
+    with core_limit_context(switches.core_limit if is_aclgraph else None, dev_id):
         result = Invoke.npu_preprocess(
             testcase,
             resolve_npu_preprocess_hook(testcase, switches),

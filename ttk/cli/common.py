@@ -234,7 +234,7 @@ def add_perf_args(parser, *, with_core_limit=True):
 
     --xpu-perf 四通路共享（三方性能采集，需远端 XPU 配置）；
     --core-limit 三通路共享（kernel=tiling 上限 / geir=GE 图编译 /
-    e2e=GE 图与 aclgraph，eager 不支持）——aclnn 直调 API 无编译面，
+    e2e=GE 图与 aclgraph，Torch NPU eager 支持）——aclnn 直调 API 无编译面，
     不注册（with_core_limit=False）。解析统一在 args_to_switches
     （四通路必经，收口于此）。
     """
@@ -245,11 +245,12 @@ def add_perf_args(parser, *, with_core_limit=True):
             dest="core_limit",
             metavar="N|A,V",
             default=None,
-            help="Cap the core count visible to compilation. Single int caps AI "
+            help="Cap the core count for compilation or Torch NPU execution. Single int caps AI "
             "cores, 'a,v' caps AI and vector cores separately; unset side falls "
             "back to physical count. Pathway mapping: kernel -> op tiling upper "
-            "limit, geir/e2e -> GE graph compile and e2e aclgraph mode "
-            "(e2e eager not supported)",
+            "limit, geir/e2e -> GE graph compile and Torch NPU "
+            "eager/aclgraph (including preprocessing). Requires torch_npu >= 2.6 "
+            "for eager/aclgraph. See ttk e2e --help --core-limit for minimum patch versions",
         )
     group.add_argument(
         "--xpu-perf",
