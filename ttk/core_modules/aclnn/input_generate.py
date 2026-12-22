@@ -97,6 +97,7 @@ class InputGenerator:
             "scalar_dtypes": self._ctx.scalar_dtypes,
             "input_ranges": self._ctx.input_data_ranges,
             "use_numpy": not self._ctx.is_torch_dtype_support(),
+            "test_options": getattr(self._ctx, "test_options", {}),
         }
         kwargs.update(batch_relation_kwargs(self._ctx))
         # 框架已完成片段替换的标记（relation 完整即已在生成期重生成，插件可省略该段）

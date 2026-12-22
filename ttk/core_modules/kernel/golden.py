@@ -333,7 +333,11 @@ def _invoke_class(context: TestcaseKernel, cls, device="cpu"):
     if op_info:
         for inp, arr in zip(op_info["inputs"], context.flat_input_arrays):
             inputs_named[inp["name"]] = arr
-    pool = {**inputs_named, **(context.attributes or {})}  # attributes 正常为 dict,or {} 防 None
+    pool = {
+        **inputs_named,
+        **(context.attributes or {}),
+        "test_options": getattr(context, "test_options", {}),
+    }  # attributes 正常为 dict,or {} 防 None
     if class_accepts_device(cls):
         pool["device"] = device
     results = instantiate_and_call(cls, pool)
@@ -770,6 +774,7 @@ def _nan_to_num(golden_array: numpy.ndarray, op: str, npu_dtype):
 
 def _correct_kwargs_for_golden(context: TestcaseKernel, golden_parameters: list):
     attributes = context.attributes.copy()
+    attributes["test_options"] = getattr(context, "test_options", {})
     # Remove input names — already passed positionally via *context.input_arrays
     op_info = OpInfoKeeper().info_of(context.op_name)
     if op_info:
@@ -808,6 +813,7 @@ def _collect_dynamic_golden_kwargs(context: TestcaseKernel):
             "output_ori_formats": context.output_ori_formats,
             "input_dtypes": context.input_dtypes,
             "output_dtypes": context.output_dtypes,
+            "test_options": getattr(context, "test_options", {}),
             # 【为何要做】golden 收到的输入精度是框架定的：三方(cross_check)场景会走
             # golden_mode=Promote，按 DTYPE_PROMOTE_MAP 把各输入抬一档(fp16/bf16→fp32、
             # fp32→fp64)，好让标杆比被测更准；非该场景则用算子声明的原精度。但这个决定

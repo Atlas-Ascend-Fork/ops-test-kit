@@ -325,6 +325,7 @@ def _collect_dynamic_kwargs(context: TestcaseKernel):
             "input_dtypes": context.input_dtypes,
             "output_dtypes": context.output_dtypes,
             "input_ranges": context.input_data_ranges,
+            "test_options": getattr(context, "test_options", {}),
         }
     )
     # batch 一致性字段组（all-or-nothing）+ 框架已替换标记（对齐 aclnn/e2e 注入）

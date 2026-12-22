@@ -48,6 +48,19 @@
 | `manual_input_binaries` | 否 | `()` | 手动输入二进制文件路径（Python 表达式） |
 | `manual_golden_binaries` | 否 | `()` | 手动 Golden 二进制文件路径 |
 | `manual_xpu_binaries` | 否 | `()` | 已生成的 XPU 输出文件路径，须与手动输入、手动 Golden 成套配置 |
+| `test_options` | 否 | `{}` | 通用测试参数 dict；核心只读支持的 key，其余透传 golden/input 插件 |
+
+`test_options` 是跨测试模式的通用参数列，值为 DICT，例如：
+
+```csv
+"{'declare_output_dtype': True}"
+```
+
+当前 GEIR 图模式支持的 key：
+
+- `declare_output_dtype`（bool）：为 `True` 时固定图输出口使用 `output_dtypes` 声明 dtype，默认仍为 `DT_UNDEFINED`
+
+核心未识别的 key 不报错，保留在 `test_options` 中并透传给 golden / customize_inputs 插件。
 
 ## 四、图融合Pass
 

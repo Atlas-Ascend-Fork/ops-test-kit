@@ -70,6 +70,7 @@ def build_plugin_call(
         "short_soc_version": getattr(switches, "short_soc_version", None),
         "testcase_name": testcase.testcase_name,
         "golden_mode": golden_mode(testcase, switches),
+        "test_options": getattr(testcase, "test_options", {}),
     }
     if device is not None:
         extra["device"] = device

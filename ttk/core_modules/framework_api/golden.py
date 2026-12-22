@@ -540,6 +540,7 @@ def _call_class_golden(testcase, func, plan, switches, nested_inputs, device=Non
         vals = [kwargs[key] if container == "kwargs" else args[key] for _top_index, container, key, _vararg in entries]
         pool[name] = vals[0] if len(vals) == 1 else vals
     pool.update(testcase.attributes or {})
+    pool["test_options"] = getattr(testcase, "test_options", {})
     pool["golden_mode"] = golden_mode(testcase, switches)
     if device is not None:
         pool = {k: _plugin_tensor_tree(v, device) for k, v in pool.items()}

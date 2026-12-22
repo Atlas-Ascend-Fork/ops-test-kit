@@ -702,10 +702,19 @@ def _build_flat_inputs_json(testcase, is_dynamic):
 def _build_graph_outputs_json(testcase, resolved, protos, is_dynamic):
     """图模式 outputs 段：仅图级输出，每项带 ref + out_idx。
 
-    desc 哲学与单算子一致：固定口 dtype 置 DT_UNDEFINED（触发算子 InferDataType
-    回调推导）；动态口元素落 CSV 声明 dtype（变参口无 InferDataType 推导路径，
+    desc 哲学与单算子一致：固定口默认 dtype 置 DT_UNDEFINED（触发算子
+    InferDataType 回调推导）；test_options.declare_output_dtype=True 时固定口
+    按 CSV 声明 dtype 下发（InferDataType 不自推导的场景，如 MatMulV2
+    hifloat8）；动态口元素落 CSV 声明 dtype（变参口无 InferDataType 推导路径，
     声明值即权威，Split E39999 历史教训）。
     """
+    options = getattr(testcase, "test_options", None) or {}
+    declare_output_dtype = options.get("declare_output_dtype", False)
+    if not isinstance(declare_output_dtype, bool):
+        raise RuntimeError(
+            f"[{testcase.testcase_name}] test_options.declare_output_dtype must be bool, "
+            f"got {type(declare_output_dtype).__name__}"
+        )
     outputs_json = []
     for k, ref in enumerate(resolved["outputs"]):
         proto = protos[ref.idx]
@@ -732,7 +741,11 @@ def _build_graph_outputs_json(testcase, resolved, protos, is_dynamic):
                 "ref": _serialize_ref(ref, out_idx=out_idx),
                 "data_shape": out_data_shape,
                 "desc_shape": out_desc_shape,
-                "dtype": _resolve_dtype(_dtype_at(testcase.output_dtypes, k)) if is_dyn_port else "DT_UNDEFINED",
+                "dtype": (
+                    _resolve_dtype(_dtype_at(testcase.output_dtypes, k))
+                    if (is_dyn_port or declare_output_dtype)
+                    else "DT_UNDEFINED"
+                ),
                 "format": _resolve_format(fmt_str),
                 "ori_format": _resolve_format(ori_fmt_str),
                 "ori_shape": ori_shape,

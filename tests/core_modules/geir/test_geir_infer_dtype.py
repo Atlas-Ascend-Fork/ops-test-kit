@@ -17,11 +17,13 @@ InferDataType 推导；推导出的 dtype 由 GE 自行落位，回调缺失或�
 """
 
 import json
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from ttk.core_modules.geir.graph_builder import GeirGraphBuilder
+from ttk.core_modules.geir.graph_builder import GeirGraphBuilder, _build_graph_outputs_json
+from ttk.core_modules.geir.graph_validate import GraphRef
 
 
 def _config_path(tmp_path, mode):
@@ -154,3 +156,31 @@ def test_inf_attr_serialization_roundtrip(tmp_path):
     assert cfg["attrs"]["value"] == float("inf")
     raw = (_config_path(tmp_path, "const")).read_text(encoding="utf-8")
     assert "Infinity" in raw
+
+
+def _graph_outputs(options):
+    testcase = SimpleNamespace(
+        testcase_name="graph_case",
+        output_shapes=((8, 8),),
+        output_dtypes=("float32",),
+        output_formats=("ND",),
+        output_ori_shapes=None,
+        output_ori_formats=("ND",),
+        test_options=options,
+    )
+    resolved = {"outputs": (GraphRef("o", 0, "y", None),), "dyn_out_counts": {}}
+    protos = [SimpleNamespace(outputs=["y"], dynamic_outputs=[])]
+    return _build_graph_outputs_json(testcase, resolved, protos, False)
+
+
+def test_graph_fixed_output_dtype_defaults_to_undefined():
+    assert _graph_outputs({})[0]["dtype"] == "DT_UNDEFINED"
+
+
+def test_graph_test_options_declare_output_dtype_uses_declared_dtype():
+    assert _graph_outputs({"declare_output_dtype": True})[0]["dtype"] == "DT_FLOAT"
+
+
+def test_graph_test_options_declare_output_dtype_must_be_bool():
+    with pytest.raises(RuntimeError, match="declare_output_dtype must be bool"):
+        _graph_outputs({"declare_output_dtype": "TRUE"})

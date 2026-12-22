@@ -86,6 +86,8 @@ class TestcaseBase(metaclass=ABCMeta):  # noqa: B024
         "remark",
         # soc series (short soc version) to specify to run or disable.
         "soc_series",
+        # 通用测试参数（可选 DICT 列；核心只读支持的 key，其余透传插件）
+        "test_options",
         # CSV 可选（设备指定）
         "device_ids",
         # CSV 可选（batch 一致性，Level=3）
@@ -131,6 +133,7 @@ class TestcaseBase(metaclass=ABCMeta):  # noqa: B024
         "remark": (FIELD_TYPES.STRING, None, None),
         "soc_series": (FIELD_TYPES.STRING_CONTAINER, None, None),
         "priority": (FIELD_TYPES.INT, None, 0),
+        "test_options": (FIELD_TYPES.DICT, None, {}),
     }
     complete_headers: Dict[str, tuple] = {**identity_headers, **special_property_headers, **option_headers}
 
@@ -152,6 +155,7 @@ class TestcaseBase(metaclass=ABCMeta):  # noqa: B024
         self.priority: int = 0  # testcase priority.
         self.remark = None
         self.soc_series = None
+        self.test_options = {}
         # End of testcase valid configurations
         # Temp
         self.original_line: Optional[tuple] = None

@@ -42,6 +42,7 @@
 | `graph_ops` | 节点列表，须按拓扑序声明 | 留空时不启用图模式 |
 | `graph_edges` | `(src, dst)` 形式的边元组序列 | 留空仅限单节点图，见第三节 |
 | `graph_outputs` | 图输出引用，格式同边引用（`'oN:port[:K]'`，不允许引用 `dN`） | 留空时取末节点的全部输出；展开项数须与 `output_shapes`、`output_dtypes` 一致 |
+| `test_options` | 通用测试参数 dict（可选） | 缺省 `{}`；核心只读支持的 key，其余透传 golden/input 插件 |
 
 ## 三、引用格式
 
@@ -133,6 +134,20 @@ oN:port:K   动态口（DYNAMIC_INPUT/DYNAMIC_OUTPUT）的第 K 个元素，K �
 - 容差与 `op_name` 关联（`tolerance` 列 / Spec）。
 
 参考实现见 `examples/case_store/geir/golden.py`。
+
+### test_options 通用列
+
+`test_options` 是可选 DICT 列，用于承载测试级额外参数；后续新增参数只加 key，不再新增列：
+
+```csv
+"{'declare_output_dtype': True}"
+```
+
+- 当前核心支持的 key：`declare_output_dtype`（bool）
+- `declare_output_dtype=True`：固定图输出口使用 CSV `output_dtypes` 声明值
+- 默认 / 未声明：固定图输出口仍为 `DT_UNDEFINED`，触发 InferDataType
+- 动态输出口、inplace 输出、单算子路径不受影响
+- 核心未识别的 key 不报错，原样保留并透传给 `golden` / `customize_inputs` 插件
 
 ## 七、图运行模式
 

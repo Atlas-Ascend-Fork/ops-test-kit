@@ -121,3 +121,39 @@ class TestInputKwargsNonTensorList:
 
         kwargs = _collect_input_kwargs(case)
         assert kwargs["input_ranges"] == case.input_data_ranges
+
+
+# =====================================================================
+# test_options passthrough
+# =====================================================================
+
+
+class TestTestOptionsPassthrough:
+    @patch("ttk.core_modules.kernel.golden.OpInfoKeeper")
+    @patch("ttk.core_modules.kernel.golden.get_global_storage")
+    def test_golden_kwargs_include_test_options(self, mock_sw, mock_op_info, make_kernel_case, validate_kernel_case):
+        mock_sw.return_value = _mock_switches()
+        mock_op_info.return_value.info_of.return_value = {"inputs": []}
+        case = make_kernel_case(test_options={"declare_output_dtype": True})
+        validate_kernel_case(case)
+        kwargs = _collect_golden_kwargs(case)
+        assert kwargs["test_options"] == {"declare_output_dtype": True}
+
+    @patch("ttk.core_modules.kernel.input_generate.OpInfoKeeper")
+    @patch("ttk.core_modules.kernel.input_generate.get_global_storage")
+    def test_input_kwargs_include_test_options(self, mock_sw, mock_op_info, make_kernel_case, validate_kernel_case):
+        mock_sw.return_value = _mock_switches()
+        mock_op_info.return_value.info_of.return_value = {"inputs": []}
+        case = make_kernel_case(test_options={"declare_output_dtype": True})
+        validate_kernel_case(case)
+        kwargs = _collect_input_kwargs(case)
+        assert kwargs["test_options"] == {"declare_output_dtype": True}
+
+
+def test_test_options_header_and_default():
+    from ttk.core_modules.common.testcase.field_types import FIELD_TYPES
+    from ttk.core_modules.kernel.testcase import TestcaseKernel
+
+    case = TestcaseKernel()
+    assert case.test_options == {}
+    assert TestcaseKernel.complete_headers["test_options"][0] == FIELD_TYPES.DICT
