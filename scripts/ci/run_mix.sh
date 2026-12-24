@@ -108,6 +108,11 @@ if [[ "${ATOMGIT_ACTIONS:-}" == true && "$ci_site" == */lib/python3.12/site-pack
     [ -x "$ci_python" ] || ci_python=""
 fi
 
+if [ -n "$ci_python" ] && [ "$DRY_RUN" != "1" ]; then
+    "$ci_python" -m pip install -q 'pandas==2.2.3' \
+        || die "mix 冒烟的 pandas 依赖安装失败"
+fi
+
 for ch in "${CHANNELS[@]}"; do
     case_dir="$(channel_case_dir "$ch")"
     mode="$(channel_mode "$ch")"

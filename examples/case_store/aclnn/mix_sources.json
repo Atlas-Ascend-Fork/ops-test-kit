@@ -5,7 +5,8 @@
       "ref": "master",
       "tests_paths": [
         "attention/compressor/tests",
-        "attention/quant_lightning_indexer_v2/tests"
+        "attention/quant_lightning_indexer_v2/tests",
+        "attention/mixed_quant_sparse_flash_mla/tests"
       ]
     }
   ],

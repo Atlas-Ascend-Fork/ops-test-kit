@@ -266,15 +266,22 @@ class AclOpExecutor:
 
     @contextlib.contextmanager
     def rts_context(self):
+        # A reused worker may need the caller's context for the next Torch preprocessing step.
+        is_model = self._dvc.is_model()
+        previous = None if is_model else self._dvc.get_current_context()
         self._dvc.create_context()
-        if self._deterministic_level >= 1:
-            self._dvc.set_deterministic_level(self._deterministic_level)
-        self._apply_simt_stack_config()
         try:
+            if self._deterministic_level >= 1:
+                self._dvc.set_deterministic_level(self._deterministic_level)
+            self._apply_simt_stack_config()
             yield
         finally:
-            self._dvc.destroy_context()
-            if self._dvc.is_model():
+            try:
+                self._dvc.destroy_context()
+            finally:
+                if previous is not None:
+                    self._dvc.set_current_context(previous)
+            if is_model:
                 self._dvc.reset()
 
     def _apply_simt_stack_config(self):

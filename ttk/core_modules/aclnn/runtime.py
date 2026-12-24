@@ -69,6 +69,7 @@ ACLNN_ERROR_DESC_DICT = {
 }
 
 ACL_ERROR_REPEAT_INITIALIZE = 100002
+ACL_ERROR_RT_CONTEXT_NULL = 107002
 
 
 def _find_numpy_storage(np_tensor: numpy.ndarray, storage_shape, elem_strides) -> Tuple[numpy.ndarray, int]:
@@ -168,6 +169,16 @@ class AclInterface:
 
     def is_model(self) -> bool:
         return self._rts_interface.is_model()
+
+    def get_current_context(self) -> Optional[ctypes.c_void_p]:
+        context = ctypes.c_void_p()
+        status = self._api_call(
+            "ACL", "aclrtGetCurrentContext", None, ctypes.byref(context), accepted_errors=(ACL_ERROR_RT_CONTEXT_NULL,)
+        )
+        return context if status == 0 and context.value else None
+
+    def set_current_context(self, context: ctypes.c_void_p) -> None:
+        self._acl_api_call("aclrtSetCurrentContext", None, context)
 
     def create_context(self, context_mode: str = "RT_CTX_NORMAL_MODE") -> ctypes.c_void_p:
         return self._rts_interface.create_context(context_mode)

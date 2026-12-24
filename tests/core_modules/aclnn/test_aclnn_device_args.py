@@ -11,7 +11,7 @@
 helper kernels）——此前审计误判为未接线。"""
 
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 
@@ -130,6 +130,57 @@ def _executor_stub(switches, device):
     ex._switches = switches
     ex._dvc = device
     return ex
+
+
+@pytest.mark.parametrize("failure", [None, "setup", "body", "destroy"])
+def test_rts_context_restores_caller_after_destroy(failure):
+    device = MagicMock()
+    device.is_model.return_value = False
+    previous = device.get_current_context.return_value
+    executor = _executor_stub(SimpleNamespace(), device)
+    executor._deterministic_level = 1
+    if failure == "setup":
+        device.set_deterministic_level.side_effect = RuntimeError(failure)
+    if failure == "destroy":
+        device.destroy_context.side_effect = RuntimeError(failure)
+
+    def run():
+        with executor.rts_context():
+            if failure == "body":
+                raise RuntimeError(failure)
+
+    if failure:
+        with pytest.raises(RuntimeError, match=failure):
+            run()
+    else:
+        run()
+    device.assert_has_calls(
+        [
+            call.get_current_context(),
+            call.create_context(),
+            call.set_deterministic_level(1),
+            call.destroy_context(),
+            call.set_current_context(previous),
+        ]
+    )
+
+
+@pytest.mark.parametrize("is_model", [False, True])
+def test_rts_context_without_caller(is_model):
+    device = MagicMock()
+    device.is_model.return_value = is_model
+    device.get_current_context.return_value = None
+    executor = _executor_stub(SimpleNamespace(), device)
+    executor._deterministic_level = 0
+    with executor.rts_context():
+        pass
+    device.destroy_context.assert_called_once_with()
+    device.set_current_context.assert_not_called()
+    if is_model:
+        device.get_current_context.assert_not_called()
+        device.reset.assert_called_once_with()
+    else:
+        device.reset.assert_not_called()
 
 
 def test_apply_simt_stack_config_real_device():
