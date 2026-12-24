@@ -60,6 +60,15 @@ _KERNEL_TASK_TYPES = frozenset(
     }
 )
 
+# 这些 SoC 不需要使能 L2CACHE 即可获取正确性能；配置 ACL_PROF_L2CACHE 会额外
+# 统计软件中断耗时，导致 kernel 性能统计异常。按 Short_SoC_version
+# 前缀匹配以兼容 Ascend960 / Ascend960DT 等变体；后续新增 SoC 直接追加即可。
+L2CACHE_DISABLED_SOCS = ("Ascend960",)
+
+
+def _is_l2cache_disabled_soc(short_soc_version: str) -> bool:
+    return any(short_soc_version.startswith(soc) for soc in L2CACHE_DISABLED_SOCS)
+
 
 def _resolve_msprof_tool() -> Optional[str]:
     opp_path = os.getenv("ASCEND_OPP_PATH", "")
@@ -278,7 +287,10 @@ class MsProfiler(Profiler):
         extra_acl_prof_type: Optional[List[AclProfType]] = None,
         start_step: int = 1,
         is_model: bool = False,
+        short_soc_version: Optional[str] = None,
     ):
+        """short_soc_version 须为 Short_SoC_version（如 Ascend950/Ascend960），
+        不能传 dev_plat 这类 full-soc；未传入时按未知 SoC 处理，不读取全局配置。"""
         self._dvc_id: int = device_id
         self._result_path: str = result_path
         self._prof_type = prof_type
@@ -286,6 +298,7 @@ class MsProfiler(Profiler):
         self._current_step = 0
         self._is_model: bool = is_model
         self._prof_cfg: Optional[ctypes.c_void_p] = None
+        self._short_soc_version = short_soc_version or ""
         self._data_type_cfg = self._build_data_type_config(prof_type, extra_acl_prof_type)
         self._prof_inited: bool = False
         self._prof_started: bool = False
@@ -538,15 +551,20 @@ class MsProfiler(Profiler):
         )
         return ctypes.c_void_p(rt_ptr)
 
-    @staticmethod
     def _build_data_type_config(
-        prof_type: TtkMsProfType, extra_acl_prof_type: Optional[List[AclProfType]] = None
+        self,
+        prof_type: TtkMsProfType,
+        extra_acl_prof_type: Optional[List[AclProfType]] = None,
     ) -> int:
-        if not extra_acl_prof_type:
-            return prof_type.value
         data_type_cfg = prof_type.value
-        for acl_pt in extra_acl_prof_type:
-            data_type_cfg |= acl_pt.value
+        if extra_acl_prof_type:
+            for acl_pt in extra_acl_prof_type:
+                data_type_cfg |= acl_pt.value
+        # 部分 SoC（如 Ascend960）不需要使能 ACL_PROF_L2CACHE 即可获取正确性能；
+        # 配置该项会额外统计软件中断耗时，导致 kernel 性能统计异常。
+        if _is_l2cache_disabled_soc(self._short_soc_version) and data_type_cfg & AclProfType.L2CACHE.value:
+            data_type_cfg &= ~AclProfType.L2CACHE.value
+            logging.debug("%s: ACL_PROF_L2CACHE disabled in msprof dataTypeConfig", self._short_soc_version)
         return data_type_cfg
 
     @staticmethod

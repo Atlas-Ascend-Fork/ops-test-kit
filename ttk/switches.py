@@ -262,8 +262,9 @@ class SWITCHES:
         self.test_mode: str = "op"
         self.mode: MODE = MODE.ASCEND_ONBOARD
         self.backend: str = "npu"  # "npu" | "npusim"；"cpu" 仅 e2e（配合 force_cpu）
+        # dev_plat 为 full platform ini 名称（如 Ascend950PR_9589）；short_soc_version 为 Short_SoC_version（如 Ascend950）
         self.dev_plat: str = "AUTO"
-        self.short_soc_version: Optional[str] = None  # Instance 启动时探测回写；None in non-NPU mode
+        self.short_soc_version: Optional[str] = None  # Instance 启动时探测回写；non-NPU 模式为 None
         self.framework: str = "torch"
 
     def _init_io(self):

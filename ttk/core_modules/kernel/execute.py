@@ -337,6 +337,7 @@ class KernelExecutor:
                 prof_type=self._prof_type,
                 start_step=prof_start_at,
                 is_model=(self._device.is_model()),
+                short_soc_version=self._switches.short_soc_version,
             ) as profiler:
                 md5_list = []
                 self._deterministic_md5_enabled = (

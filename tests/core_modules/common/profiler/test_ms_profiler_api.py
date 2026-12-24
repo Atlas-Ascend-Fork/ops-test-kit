@@ -24,10 +24,17 @@ import pytest
 
 from ttk.core_modules.common.profiler.ms_profiler import (
     _MSPROF_EXPORT_TIMEOUT_S,
+    L2CACHE_DISABLED_SOCS,
     MsProfiler,
     _resolve_msprof_tool,
 )
-from ttk.core_modules.common.profiler.types import MsprofCompactInfo, MsProfOpDfx, MsprofTaskType
+from ttk.core_modules.common.profiler.types import (
+    AclProfType,
+    MsprofCompactInfo,
+    MsProfOpDfx,
+    MsprofTaskType,
+    TtkMsProfType,
+)
 
 
 class _MissingSymbolDll:
@@ -351,3 +358,82 @@ def test_parse_error_contract():
         MsProfiler.parse_error(100000, "api", "info")
     with pytest.raises(TypeError, match="Invalid acl_ret type"):
         MsProfiler.parse_error("bad", "api", "info")
+
+
+# --- L2CACHE-disabled SoC dataTypeConfig: ACL_PROF_L2CACHE must be stripped ---
+
+
+_OP_WITHOUT_L2CACHE = TtkMsProfType.OP.value & ~AclProfType.L2CACHE.value
+
+
+@pytest.mark.parametrize(
+    ("prof_type", "extra_acl_prof_type", "short_soc_version", "expected"),
+    [
+        pytest.param(TtkMsProfType.OP, None, "Ascend960", _OP_WITHOUT_L2CACHE, id="op-960-short"),
+        pytest.param(TtkMsProfType.OP, None, "Ascend960DT", _OP_WITHOUT_L2CACHE, id="op-960dt"),
+        pytest.param(TtkMsProfType.OP, None, "Ascend950", TtkMsProfType.OP.value, id="op-950"),
+        pytest.param(TtkMsProfType.OP, None, None, TtkMsProfType.OP.value, id="op-unknown"),
+        pytest.param(TtkMsProfType.OP, None, "", TtkMsProfType.OP.value, id="op-empty"),
+        pytest.param(TtkMsProfType.API, None, "Ascend960", TtkMsProfType.API.value, id="api-960"),
+        pytest.param(
+            TtkMsProfType.API,
+            [AclProfType.L2CACHE],
+            "Ascend960",
+            TtkMsProfType.API.value,
+            id="extra-l2cache-960-stripped",
+        ),
+        pytest.param(
+            TtkMsProfType.API,
+            [AclProfType.L2CACHE],
+            "Ascend950",
+            TtkMsProfType.API.value | AclProfType.L2CACHE.value,
+            id="extra-l2cache-950-kept",
+        ),
+    ],
+)
+def test_build_data_type_config_ascend960(prof_type, extra_acl_prof_type, short_soc_version, expected):
+    prof = _bare_profiler()
+    prof._short_soc_version = short_soc_version or ""
+    assert prof._build_data_type_config(prof_type, extra_acl_prof_type) == expected
+
+
+def test_ms_profiler_constructor_drops_l2cache_on_ascend960(tmp_path, monkeypatch):
+    """960 构造时 _data_type_cfg 不含 L2CACHE，但 _prof_type 保持 OP 以走 OP 解析视图。"""
+
+    def _no_such_lib(name):
+        raise OSError(f"{name}: cannot open shared object file")
+
+    monkeypatch.setattr(ctypes, "CDLL", _no_such_lib)
+    prof = MsProfiler(0, str(tmp_path / "prof"), TtkMsProfType.OP, short_soc_version="Ascend960")
+    assert prof._prof_type == TtkMsProfType.OP
+    assert prof._data_type_cfg == _OP_WITHOUT_L2CACHE
+
+
+def test_ms_profiler_ignores_ambient_short_soc_version(tmp_path, monkeypatch):
+    """未显式传入 short_soc_version 时按未知 SoC 处理，不读取全局 switches 或环境变量。"""
+
+    def _no_such_lib(name):
+        raise OSError(f"{name}: cannot open shared object file")
+
+    monkeypatch.setattr(ctypes, "CDLL", _no_such_lib)
+    monkeypatch.setenv("TTK_SHORT_SOC_VERSION", "Ascend960")
+    monkeypatch.setenv("TTK_FULL_SOC_VERSION", "Ascend960DT_9571")
+    switches = type("_Sw", (), {"short_soc_version": "Ascend960", "dev_plat": "Ascend960DT_9571"})()
+    monkeypatch.setattr("ttk.switches.get_global_storage", lambda: switches)
+    prof = MsProfiler(0, str(tmp_path / "prof"), TtkMsProfType.OP)
+    assert prof._short_soc_version == ""
+    assert prof._data_type_cfg == TtkMsProfType.OP.value
+
+
+def test_l2cache_disabled_socs_list_drives_config(monkeypatch):
+    """新增 SoC 只需追加到 L2CACHE_DISABLED_SOCS，无需改判定逻辑。"""
+    assert "Ascend960" in L2CACHE_DISABLED_SOCS
+    monkeypatch.setattr(
+        "ttk.core_modules.common.profiler.ms_profiler.L2CACHE_DISABLED_SOCS",
+        (*L2CACHE_DISABLED_SOCS, "Ascend970"),
+    )
+    prof = _bare_profiler()
+    prof._short_soc_version = "Ascend970"
+    assert prof._build_data_type_config(TtkMsProfType.OP, None) == _OP_WITHOUT_L2CACHE
+    prof._short_soc_version = "Ascend950"
+    assert prof._build_data_type_config(TtkMsProfType.OP, None) == TtkMsProfType.OP.value
