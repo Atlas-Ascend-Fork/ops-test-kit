@@ -9,15 +9,15 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 """get_profiler 工厂路由。
 
-E2E（framework-api）通路的 profiler 分派，按 api_name 前缀 + backend 路由：
+E2E（framework-api）通路的 profiler 分派，按 detect_framework(api_name)
+（单源路由，见 backend/framework_detector.py）+ backend 路由：
   task_prof == False          → DisabledProfiler
-  tf.*/tensorflow.* + NPU     → CannMsProfiler（算子不经 torch dispatcher，
+  tf/onnx + NPU               → CannMsProfiler（算子不经 torch dispatcher，
                                下潜内部包 MsProfiler 出 op 级 kernel 明细；
                                机制不可用结果留空——与 kernel/aclnn/geir
-                               同口径，不降级墙钟）
-  tf.*/tensorflow.* + 其他    → WallClockProfiler
-  onnx.* + NPU                → CannMsProfiler（同上，aclmdl 执行）
-  onnx.* + 其他               → WallClockProfiler（CPU 侧 waive 墙钟）
+                               同口径，不降级墙钟；tf 含 tf.*/tensorflow.*/
+                               npu_device.*/npu_bridge.*，onnx 为 onnx.*）
+  tf/onnx + 其他              → WallClockProfiler（CPU 侧 waive 墙钟）
   torch_npu.* + 非 NPU        → raise（torch_npu API 必须在 NPU 上跑）
   torch.* + NPU builtin       → TorchNpuProfiler（torch_npu.profiler）
   torch.* + 其他              → TorchProfiler
@@ -34,6 +34,7 @@ __all__ = ["get_profiler"]
 from dataclasses import replace
 from typing import Optional
 
+from ..backend import detect_framework
 from .base import DisabledProfiler, ProfilerConfig, WallClockProfiler
 from .torch_profiler import TorchNpuProfiler, TorchProfiler
 
@@ -55,11 +56,12 @@ def get_profiler(
         return DisabledProfiler()
 
     config = replace(config, api_name=api_name)
-    # E2E 框架分派（按 api_name 前缀 + backend）
-    if api_name.startswith(("tf.", "tensorflow.", "onnx.")):
-        # tf 算子与 aclmdl 执行均不经 torch dispatcher，且 torch_npu profiler
-        # 不得进入这两个 worker（test_structure 隔离纪律）：下潜 CANN
-        # MsProfiler；机制不可用结果留空。非 NPU 无设备执行，墙钟 waive。
+    # E2E 框架分派（按 detect_framework 单源路由 + backend）
+    if detect_framework(api_name) in ("tf", "onnx"):
+        # tf 算子（含 npu_device./npu_bridge.）与 aclmdl 执行均不经 torch
+        # dispatcher，且 torch_npu profiler 不得进入这两个 worker（test_structure
+        # 隔离纪律）：下潜 CANN MsProfiler；机制不可用结果留空。非 NPU 无设备
+        # 执行，墙钟 waive。
         if backend.is_npu():
             from .cann_profiler import CannMsProfiler
 
