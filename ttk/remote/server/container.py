@@ -21,6 +21,39 @@ import tempfile
 import time
 
 
+def _rewrite_output_path(envelope: dict, host_req_dir: str) -> None:
+    """Rebind ``envelope["output_path"]`` to a trusted host path, in place.
+
+    The value the container sent on stdout is untrusted: spec code runs inside
+    the container and shares its stdout, so it can forge the JSON envelope and
+    point output_path at any host path (arbitrary host-file read by the caller,
+    which opens and streams whatever path it is given). The output location is a
+    fixed contract — execute_request always writes out.npz into output_dir
+    (=/work) — so the path is rebuilt from host_req_dir and the wire value is
+    ignored.
+    """
+    out_path = os.path.join(host_req_dir, "out.npz")
+    if not (envelope.get("ok") and os.path.isfile(out_path)):
+        envelope["output_path"] = None
+        return
+    # Defense-in-depth: /work is bind-mounted rw, so the spec could plant
+    # out.npz as a symlink escaping host_req_dir. Refuse to hand back anything
+    # that resolves outside it (mirrors TenantManager._safe_rmtree containment).
+    base = os.path.realpath(host_req_dir)
+    if os.path.realpath(out_path).startswith(base + os.sep):
+        envelope["output_path"] = out_path
+    else:
+        envelope.update(
+            {
+                "ok": False,
+                "http_status": 500,
+                "output_path": None,
+                "output_count": 0,
+                "error": "output path escaped sandbox",
+            }
+        )
+
+
 def _run_in_container(
     kwargs: dict,
     deadline: float,
@@ -34,8 +67,8 @@ def _run_in_container(
 
     Bind-mounts req_dir (rw, tmp_in + out) + tenant_sync_dir (ro, specs) at
     fixed container paths, rewrites the 3 path fields in kwargs to those paths,
-    runs `python -m ttk.remote.server.executor_main`, maps envelope.output_path
-    back to host.
+    runs `python -m ttk.remote.server.executor_main`, rebuilds the output path
+    server-side (never trusts envelope.output_path from the container).
     """
     host_req_dir = kwargs["output_dir"]
     host_sync_dir = kwargs["tenant_sync_dir"]
@@ -104,10 +137,9 @@ def _run_in_container(
                     "error": f"invalid envelope JSON: {result.stdout[:200]}",
                     "api": _api,
                 }
-            # Map /work/<x> back to host_req_dir/<x> (slice, not replace)
-            op = envelope.get("output_path")
-            if op and op.startswith("/work/"):
-                envelope["output_path"] = host_req_dir + op[len("/work") :]
+            # Rebind the output path to a trusted host path (see
+            # _rewrite_output_path); never trust the container-sent value.
+            _rewrite_output_path(envelope, host_req_dir)
             return envelope
         return {
             "ok": False,
