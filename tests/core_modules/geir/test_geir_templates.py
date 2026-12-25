@@ -218,6 +218,28 @@ class TestGraphTemplateRender:
         # 无单算子段落泄漏
         assert "op_inst" not in src
 
+    def test_data_edge_input_desc_uses_declared_format(self):
+        """Data 源输入 desc：仅“无上游输入且自身输出是图输出”的节点用声明 format。
+
+        - 单节点图/直出节点：图输出 desc 已按 CSV 声明，输入若留 FORMAT_ND 会因
+          GE 不推导单节点/直出节点布局而报 EZ0010/EZ0017，须用输入槽声明的
+          format/ori_format；
+        - 其它节点（中间节点或有上游算子输入）：保留 FORMAT_ND，交由 GE
+          FormatRefiner 从上游推 format，避免提前钉死短路 Pad->Conv2D /
+          conv2d->relu 等多节点图的格式传播。
+        """
+        src = _render_template("geir_graph_template.cpp.j2", **_graph_ctx(("mul", "add_n")))
+        assert "vector<bool> node_has_upstream(nodes_cfg.size(), false);" in src
+        assert 'node_has_upstream[(size_t)e.at("dst").at("idx").getInt()] = true;' in src
+        assert "vector<bool> node_is_graph_output(nodes_cfg.size(), false);" in src
+        assert 'node_is_graph_output[(size_t)ref.at("idx").getInt()] = true;' in src
+        assert 'use_declared_fmt ? StringToFormat(slot.at("format").getString()) : FORMAT_ND' in src
+        assert 'use_declared_fmt ? StringToFormat(slot.at("ori_format").getString()) : FORMAT_ND' in src
+        assert (
+            'TensorDesc desc(Shape(JsonToIntArray(slot.at("desc_shape"))),\n                            FORMAT_ND,'
+            not in src
+        )
+
     def test_dynamic_output_combination(self):
         src = _render_template("geir_graph_template.cpp.j2", **_graph_ctx(("split_v", "cast")))
         assert "op_0.create_dynamic_output_y(dyn_out_n);" in src
@@ -225,6 +247,20 @@ class TestGraphTemplateRender:
         assert "UpdateDynamicOutputDesc(ref_port.c_str()" in src
         # 纯索引形态：不再有端口名形态分支
         assert "ttk_out_name" not in src
+
+    def test_session_destroyed_before_result_frame_flush(self):
+        """成功路径须在 payload 写完后、fflush 发布结果帧前销毁 session。
+
+        结果 payload 仍读取 output_tensors 的 GE 数据，不能在销毁 session 后读
+        （可能有 use-after-free 风险）；而融合统计在 session 析构时落盘，父进程
+        收到帧即读取，因此删除点必须夹在所有 fwrite 与 fflush 之间。
+        """
+        src = _render_template("geir_graph_template.cpp.j2", **_graph_ctx(("mul", "add_n")))
+        payload_start = src.index("fwrite(&num_outputs")
+        flush_pos = src.rindex("fflush(data_out);")
+        delete_pos = src.rindex("delete session;")
+        assert payload_start < delete_pos < flush_pos
+        assert src.rindex("fwrite(", 0, flush_pos) < delete_pos
 
     def test_proto_include_dedup(self):
         ctx = _graph_ctx(("mul", "cast", "conv_bias"))

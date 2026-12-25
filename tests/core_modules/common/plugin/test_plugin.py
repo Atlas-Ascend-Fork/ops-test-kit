@@ -201,6 +201,18 @@ class TestGetPluginFunction:
         # _ 前缀文件不参与发现；语法错误文件被跳过且不影响兄弟文件
         assert get_plugin_function("hidden_op", "golden", "kernel", str(tmp_path)) is None
 
+    def test_convention_fallback_does_not_exec_unrelated_files(self, tmp_path):
+        """命名约定兜底只 exec 定义目标类的文件；无关脚本（如导入 tf/torch 的
+        测试数据生成器）不得在发现阶段被导入执行。"""
+        marker = tmp_path / "executed.txt"
+        (tmp_path / "unrelated.py").write_text(f"from pathlib import Path\nPath({str(marker)!r}).write_text('x')\n")
+        (tmp_path / "conv.py").write_text("class ConvOpTestSpec:\n    def golden(x, **kwargs):\n        return x\n")
+
+        assert get_plugin_function("conv_op", "golden", "kernel", str(tmp_path)) is not None
+        assert not marker.exists()
+        assert get_plugin_function("missing_op", "golden", "kernel", str(tmp_path)) is None
+        assert not marker.exists()
+
 
 class TestSpecResolver:
     def test_resolve_golden_str_to_callable(self):

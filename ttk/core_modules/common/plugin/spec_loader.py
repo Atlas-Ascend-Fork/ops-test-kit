@@ -47,6 +47,7 @@ class SpecLoader:
         self._cache: Dict[str, Optional[type]] = {}
         self._loaded_modules: Dict[Path, object] = {}  # exec cache (Path key)
         self.__spec_index: Dict[str, Tuple[Path, str]] = {}  # op -> (file, classname)
+        self._class_index: Dict[str, List[Path]] = {}  # class name -> files (discovery order)
         self._index_built = False
 
     def load(self, op_name: str) -> Optional[type]:
@@ -98,6 +99,9 @@ class SpecLoader:
             return
         file_spec: Dict[str, str] = {}  # this file's __spec__, last-wins
         for node in tree.body:  # module-level only, NOT ast.walk
+            if isinstance(node, ast.ClassDef):
+                self._class_index.setdefault(node.name, []).append(py_file)
+                continue
             target = None
             if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
                 target = node.targets[0]
@@ -136,8 +140,15 @@ class SpecLoader:
         return (cls, py_file) if (cls is not None and isinstance(cls, type)) else (None, py_file)
 
     def _find_by_convention(self, cls_name: str):
-        """Naming-convention fallback: scan files for a class of this name."""
-        for py_file in self._iter_py_files():
+        """Naming-convention fallback: only exec files that define a class of this name.
+
+        Exec'ing every .py under the plugin path (test data generators, scripts
+        that import torch/tf/tbe, ...) can trigger heavy side effects or even
+        native-library segfaults.  AST discovery in ``_index_file`` already
+        knows which files define the class, so only those candidates are
+        imported.
+        """
+        for py_file in self._class_index.get(cls_name, ()):
             module = self._import_file(py_file)  # per-file cache
             cls = getattr(module, cls_name, None) if module else None
             if cls is not None and isinstance(cls, type):
@@ -205,4 +216,5 @@ class SpecLoader:
         self._cache.clear()
         self._loaded_modules.clear()
         self.__spec_index.clear()
+        self._class_index.clear()
         self._index_built = False

@@ -632,9 +632,12 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    // 常驻模式末轮: profiling 先收尾再发结果帧——父进程收到帧即解析单会话
-    // PROF 目录, 若帧先于 finalize 发出, msprof 数据未落盘, device_perf_us
-    // 会解析为空。非末轮不收尾(会话跨轮续用)。
+    // 常驻模式末轮: profiling 先收尾再组帧——父进程收到帧即解析单会话
+    // PROF 目录与 fusion_result.json, 若帧先于 finalize/destroy 发布, msprof
+    // 数据与融合统计尚未落盘, device_perf_us/fusion_pass_details 会解析为空。
+    // 注意结果 payload 仍要读取 output_tensors 的 GE 数据, 必须在 session
+    // 存活期间写完；帧经 fflush 才对父进程可见，故 delete session 放在
+    // payload 写完之后、fflush 之前。非末轮不 teardown profiling(会话跨轮续用)。
     if (ttk_serve_mode && ttk_last_round) prof_teardown();
 
     int64_t num_outputs = (int64_t)output_tensors.size() + (shape_meta.empty() ? 0 : 1);
@@ -652,9 +655,9 @@ int main(int argc, char* argv[]) {
         fwrite(&meta_bytes, 8, 1, data_out);
         fwrite(shape_meta.data(), 1, meta_bytes, data_out);
     }
+    delete session;
     fflush(data_out);
 
-    delete session;
     }  // ---------- 常驻模式循环结束 ----------
 
     finalize_all();

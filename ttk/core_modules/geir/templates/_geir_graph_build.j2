@@ -126,6 +126,24 @@
     // GE via InferShape/InferDataType callbacks (design sec.6 -- the fusion
     // pass infershape joins the real chain). SetInput/UpdateXxxDesc use the
     // public const char_t* forms (std::string twins are protected/deprecated).
+    // 仅“无上游算子输入且自身输出是图输出”的节点用 CSV 声明 format 初始化
+    // op 输入 desc：图输出 desc 已按 CSV 声明，输入若留 FORMAT_ND 会因 GE
+    // 不推导单节点/直出节点布局而报 EZ0010/EZ0017。
+    // 其它节点保留 FORMAT_ND，交由 GE FormatRefiner 从 Data/上游锚点正推
+    // format（Pad->Conv2D / conv2d->relu 等多节点图依赖该传播；提前钉死会短路
+    // 推导并回退 MR !830 的修复）。
+    vector<bool> node_has_upstream(nodes_cfg.size(), false);
+    for (size_t ei = 0; ei < edges_cfg.size(); ++ei) {
+        const JsonValue& e = edges_cfg.at(ei);
+        if (e.at("src").at("kind").getString() != "d") {
+            node_has_upstream[(size_t)e.at("dst").at("idx").getInt()] = true;
+        }
+    }
+    vector<bool> node_is_graph_output(nodes_cfg.size(), false);
+    for (size_t oi = 0; oi < outputs_cfg.size(); ++oi) {
+        const JsonValue& ref = outputs_cfg.at(oi).at("ref");
+        node_is_graph_output[(size_t)ref.at("idx").getInt()] = true;
+    }
     for (size_t ei = 0; ei < edges_cfg.size(); ++ei) {
         const JsonValue& e = edges_cfg.at(ei);
         const JsonValue& src = e.at("src");
@@ -136,10 +154,13 @@
         if (src.at("kind").getString() == "d") {
             // Data/Const 源（dN 唯一输出）
             const JsonValue& slot = inputs_cfg.at((size_t)src.at("idx").getInt());
+            const size_t dst_idx = (size_t)dst.at("idx").getInt();
+            const bool use_declared_fmt = node_is_graph_output[dst_idx] && !node_has_upstream[dst_idx];
             TensorDesc desc(Shape(JsonToIntArray(slot.at("desc_shape"))),
-                            FORMAT_ND,
+                            use_declared_fmt ? StringToFormat(slot.at("format").getString()) : FORMAT_ND,
                             StringToDataType(slot.at("dtype").getString()));
-            desc.SetOriginFormat(FORMAT_ND);
+            desc.SetOriginFormat(
+                use_declared_fmt ? StringToFormat(slot.at("ori_format").getString()) : FORMAT_ND);
             if (slot.at("ori_shape").type == JsonValue::Array) {
                 desc.SetOriginShape(Shape(JsonToIntArray(slot.at("ori_shape"))));
             }
