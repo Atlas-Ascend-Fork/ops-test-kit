@@ -379,11 +379,14 @@ NPU 与 third_party 或 golden 任一方一致即通过（NaN/±Inf 同值亦算
 | `float16` | 2^-11 |
 | `bfloat16` | 2^-8 |
 | `float32` | 2^-14 |
+| `hifloat32` | 2^-12 |
+| `float8_e4m3fn`、`float8_e4m3` | 2^-4 |
+| `float8_e5m2` | 2^-3 |
 
 > [!NOTE]
-> `cross_check` 仅支持 `float16` / `bfloat16` / `float32`。
+> `hifloat32` 暂无原生存储映射，使用时需提供已解码的数值和对应的输出 dtype。
 >
-> 逐槽路由：Spec 把不支持的 dtype 声明为 `cross_check` 在解析期报错（声明错误不静默掩盖）；`--compare cross_check` 只覆盖受支持的浮点槽，其余槽（FP8/`float64`/整型等）保留 Spec 声明或 dtype 默认判据——混合输出可实现"FP8 常规判据 + FP32 scale 三方"。判据不适用某槽时会输出 WARNING 并回落该槽判据（每槽实际判据见 compare metrics 的 standard）。
+> `--compare cross_check` 按输出 dtype 逐槽生效。表外类型（如 `float64`、整型）保留 Spec 声明或 dtype 默认判据，并输出 WARNING。Spec 为 `float64` 显式声明 `cross_check` 时，解析会报错。每槽实际判据见 compare metrics 的 `standard`。
 
 ### 使用方式
 
@@ -450,7 +453,7 @@ cross_check 参数（standard/level/pass、实测比值、level 上限、small_v
 ```
 
 > [!IMPORTANT]
-> dtype 限制：整型/布尔、`float4`/`float8_e8m0` 强制 `binary`；complex 只接受 `binary`/`close`；`hifloat8` 只接受 `binary`/`requant`。`--compare` 对浮点类型逐槽生效：`cross_check` 仅覆盖 `float16`/`bfloat16`/`float32` 槽，其余浮点槽（FP8/`float64` 等）保留 Spec 声明或 dtype 默认判据。
+> dtype 限制：整型/布尔、`float4`/`float8_e8m0` 强制 `binary`；complex 只接受 `binary`/`close`；`hifloat8` 只接受 `binary`/`requant`。`--compare` 对浮点类型逐槽生效：`cross_check` 仅覆盖 `small_value` 表中的类型，其余浮点槽（如 `float64`）保留 Spec 声明或 dtype 默认判据。
 
 `quant` 只能经 Spec 声明；声明后 `--compare binary`/`requant` 可覆盖，其余浮点判据不覆盖。
 

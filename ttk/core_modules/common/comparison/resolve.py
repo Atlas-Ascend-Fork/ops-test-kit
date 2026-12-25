@@ -56,11 +56,16 @@ LEVEL_PRESETS = {
     "L2": {"mare_ratio": 2.0, "mere_ratio": 1.2, "rmse_ratio": 1.2},
 }
 
-# small-value thresholds（key 必须跟 dtype_to_name 输出一致；cross_check 只支持 fp16/bf16/fp32）
+# 按输出 dtype 区分小值域边界和绝对误差限。
+_E4M3_SMALL_VALUE = {"small_value": 2**-4, "small_value_atol": 2**-6}
 SMALL_VALUE = {
     "float16": {"small_value": 2**-11, "small_value_atol": 2**-16},
     "bfloat16": {"small_value": 2**-8, "small_value_atol": 2**-16},
     "float32": {"small_value": 2**-14, "small_value_atol": 2**-30},
+    "hifloat32": {"small_value": 2**-12, "small_value_atol": 2**-28},
+    "float8_e4m3fn": _E4M3_SMALL_VALUE,
+    "float8_e4m3": _E4M3_SMALL_VALUE,
+    "float8_e5m2": {"small_value": 2**-3, "small_value_atol": 2**-5},
 }
 
 _REQUANT_DTYPES = {"hifloat8"}
@@ -91,7 +96,7 @@ _INT_APPLICABLE_TOKENS = {"bin", "binary", "binary_equal", "requant", "quant"}
 # 该槽视同 CLI 未指定，回落 Spec 声明或 dtype 默认。Spec 声明不查这张表，
 # dtype 不合法由参数解析器报错。cross_check 的适用集与 SMALL_VALUE 键一致。
 _CLI_APPLICABLE_DTYPES = {
-    "cross_check": frozenset(SMALL_VALUE),  # 三方比对仅支持 fp16/bf16/fp32
+    "cross_check": frozenset(SMALL_VALUE),
 }
 
 

@@ -312,36 +312,35 @@ def test_requant_spec_ptol_passthrough():
     assert "ptol" not in stds[0].params
 
 
-# —— CLI 逐槽适用性：--compare 只覆盖判据适用的 dtype 槽（FP8/float64 回落 Spec/默认）——
-def test_cli_cross_check_fp8_falls_back_to_dtype_default():
-    """CLI cross_check 不适用 FP8 槽：回落 dtype 默认 mix_tolerance，不再解析期报错。"""
-    assert _tokens(resolve_tolerance(None, None, None, ["float8_e5m2"], "cross_check")) == ["mix_tolerance"]
-    assert _tokens(resolve_tolerance(None, None, None, ["float8_e4m3fn"], "cross_check")) == ["mix_tolerance"]
+# —— CLI 逐槽适用性：--compare 只覆盖判据适用的 dtype 槽 ——
+def test_cli_cross_check_applies_to_fp8():
+    """CLI cross_check 适用于 FP8 E5M2 和 E4M3 输出。"""
+    assert _tokens(resolve_tolerance(None, None, None, ["float8_e5m2"], "cross_check")) == ["cross_check"]
+    assert _tokens(resolve_tolerance(None, None, None, ["float8_e4m3fn"], "cross_check")) == ["cross_check"]
 
 
 def test_cli_cross_check_float64_falls_back_to_dtype_default():
-    """float64 与 FP8 同缺口：CLI cross_check 同样回落（表外浮点默认 mix_tolerance）。"""
+    """float64 不在小值域表内，保留默认 mix_tolerance。"""
     assert _tokens(resolve_tolerance(None, None, None, ["float64"], "cross_check")) == ["mix_tolerance"]
 
 
 @pytest.mark.parametrize(
     ("spec", "dtypes", "expected"),
     [
-        ({"float8_e5m2": {"standard": "stat_rel_err"}}, ["float8_e5m2"], ["stat_rel_err"]),
+        ({"float64": {"standard": "stat_rel_err"}}, ["float64"], ["stat_rel_err"]),
         ({"complex64": {"standard": "binary"}}, ["complex64"], ["binary_equal"]),
     ],
-    ids=["fp8-keeps-spec", "complex-maps-binary-equal"],
+    ids=["float64-keeps-spec", "complex-maps-binary-equal"],
 )
 def test_cli_cross_check_falls_back_to_spec_declaration(spec, dtypes, expected):
     assert _tokens(resolve_tolerance(spec, None, None, dtypes, "cross_check")) == expected
 
 
 def test_cli_cross_check_mixed_outputs_per_slot_routing():
-    """混合输出逐槽路由（moe_init_routing_v3 场景）：FP8 常规判据、整数 binary、
-    FP32 scale 三方——Spec 声明的 cross_check 参数（level=L2）保留。"""
+    """FP8 和 FP32 scale 走三方，整数保持按位比较，保留 scale 的 L2 配置。"""
     spec = {"float32": {"standard": "stat_rel_err", "level": "L2"}}
     rs = resolve_tolerance(spec, None, None, ["float8_e5m2", "int32", "int64", "float32"], "cross_check")
-    assert _tokens(rs) == ["mix_tolerance", "binary_equal", "binary_equal", "cross_check"]
+    assert _tokens(rs) == ["cross_check", "binary_equal", "binary_equal", "cross_check"]
     assert rs[3].params["level"] == "L2"
 
 
@@ -359,12 +358,12 @@ def test_cli_cross_check_int_and_quant_slots_unchanged():
     assert _tokens(rs) == ["quant", "binary_equal"]
 
 
-def test_spec_cross_check_on_fp8_still_raises():
-    """Spec 显式把 FP8 声明为 cross_check：声明错误仍硬校验报错（不静默掩盖）。"""
+def test_spec_cross_check_on_float64_still_raises():
+    """Spec 显式把表外浮点类型声明为 cross_check 仍报错。"""
     import pytest
 
     with pytest.raises(ValueError, match="unsupported dtype"):
-        resolve_tolerance({"float8_e5m2": {"standard": "cross_check"}}, None, None, ["float8_e5m2"], None)
+        resolve_tolerance({"float64": {"standard": "cross_check"}}, None, None, ["float64"], None)
 
 
 def test_cli_cross_check_inapplicable_slot_warns(caplog):
@@ -372,17 +371,17 @@ def test_cli_cross_check_inapplicable_slot_warns(caplog):
     import logging
 
     with caplog.at_level(logging.WARNING, logger="ttk.core_modules.common.comparison.resolve"):
-        rs = resolve_tolerance(None, None, None, ["float8_e5m2", "int32"], "cross_check")
+        rs = resolve_tolerance(None, None, None, ["float64", "int32"], "cross_check")
     assert _tokens(rs) == ["mix_tolerance", "binary_equal"]
-    assert "float8_e5m2" in caplog.text
+    assert "float64" in caplog.text
     assert "int32" in caplog.text
 
 
 def test_cli_cross_check_applicable_slot_no_warn(caplog):
-    """适用槽（float32 落 cross_check）不告警，不适用槽（float8_e5m2）告警。"""
+    """FP8 和 FP32 均支持 cross_check，不产生回落告警。"""
     import logging
 
     with caplog.at_level(logging.WARNING, logger="ttk.core_modules.common.comparison.resolve"):
         resolve_tolerance(None, None, None, ["float8_e5m2", "float32"], "cross_check")
-    assert "float8_e5m2" in caplog.text
+    assert "float8_e5m2" not in caplog.text
     assert "float32" not in caplog.text

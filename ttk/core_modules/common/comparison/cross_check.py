@@ -146,7 +146,10 @@ class CrossCheckComparison(ComparisonBase):
                 },
             )
 
-        T = np.promote_types(np.float32, np.promote_types(t.dtype, np.promote_types(g.dtype, b.dtype)))
+        # 从 FP32 起逐个提升，避免直接合并不支持相互提升的 FP8、FP16 和 BF16。
+        T = np.dtype(np.float32)
+        for array in (t, g, b):
+            T = np.promote_types(T, array.dtype)
         sv = {"small_value": self.tol_options["small_value"], "small_value_atol": self.tol_options["small_value_atol"]}
         limits = {
             "mare": self.tol_options["mare_ratio"],
@@ -351,13 +354,14 @@ class CrossCheckComparison(ComparisonBase):
         log += f"Output {self.output_idx} Compare Difference length {n} ({diff_order or 'worst-first'})\n"
         for idx in range(n):
             i = int(diff_index[idx])
-            is_small = abs(float(g[i])) < small_value
+            tv, gv, bv = float(t[i]), float(g[i]), float(b[i])
+            is_small = abs(gv) < small_value
             fmt = "%.10e" if is_small else "%.6e"
             tag = "S" if is_small else "L"
             log += (
                 f"Index: {idx:03d} RealIndex: {i:06d} [{tag}] "
-                f"NPU(t)={fmt % float(t[i])} golden(g)={fmt % float(g[i])} third_party(b)={fmt % float(b[i])} "
-                f"|t-g|={fmt % float(abs(t[i] - g[i]))} |b-g|={fmt % float(abs(b[i] - g[i]))}\n"
+                f"NPU(t)={fmt % tv} golden(g)={fmt % gv} third_party(b)={fmt % bv} "
+                f"|t-g|={fmt % abs(tv - gv)} |b-g|={fmt % abs(bv - gv)}\n"
             )
         return log
 
