@@ -105,6 +105,11 @@ FORMAT_CODES = {
     "NYUV": 45,
     "NYUV_A": 46,
     "NCL": 47,
+    "FRACTAL_NZ_C0_16": 50,
+    "FRACTAL_NZ_C0_32": 51,
+    "FRACTAL_NZ_C0_2": 52,
+    "FRACTAL_NZ_C0_4": 53,
+    "FRACTAL_NZ_C0_8": 54,
 }
 
 
