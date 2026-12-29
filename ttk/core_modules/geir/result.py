@@ -21,7 +21,6 @@ class GeirReturnStructure(ReturnStructureBase):
         "precision",
         "passed",
         "precision_status",
-        "log",
         "cst_precision",
         "dyn_precision",
         "cst_perf_us",
@@ -41,7 +40,6 @@ class GeirReturnStructure(ReturnStructureBase):
         self.precision = ""
         self.passed = False
         self.precision_status = "UNKNOWN"
-        self.log = ""
         self.cst_precision = ""
         self.dyn_precision = ""
         self.cst_perf_us = None
@@ -90,7 +88,6 @@ class GeirReturnStructure(ReturnStructureBase):
             "golden_source",
             "fusion_pass_details",
             "batch_summary",
-            "log",
         )
 
     def construct(self, testcase, compare_result: Any, **kwargs) -> None:
@@ -139,8 +136,6 @@ class GeirReturnStructure(ReturnStructureBase):
                     if raw is not None
                 ]
                 data.append(",".join(segments) if segments else "NA")
-            elif title == "log":
-                data.append(self.log)
             else:
                 data.append("")
         return tuple(data)

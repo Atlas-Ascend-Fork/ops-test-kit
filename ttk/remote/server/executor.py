@@ -548,22 +548,36 @@ def _bind(func, named, attrs, device, warn_leftover=True, param_order=None):
     return bind_params(func, merged, device=device, warn_leftover=warn_leftover, positional_keys=set(named or {}))
 
 
-def _invoke(callable_fn, named, attrs, provider, device_id, use_device, profile=None, param_order=None):
-    """Run the callable once, return RAW outputs (no numpy cast)."""
+def _invoke_phases(callable_fn, named, attrs, provider, device_id, use_device, profile=None, param_order=None):
+    """拆成 (prepare, call)：类形式 prepare 构造/复位、call 执行 __call__；
+    函数形式 prepare 为 no-op。计时只包 call，构造阶段不计入 device_us。"""
     if inspect.isclass(callable_fn):
         cls = callable_fn
         dev = format_device(provider, profile, "cpu" if not use_device else device_id)
         # 契约: __init__/__call__ 参数(除kwargs)并集 ⊆ inputs∪attrs; input/attr
         # 喂给声明它的方法(都声明则都喂)。device 保留注入, 有默认值用默认。
         # warn_leftover=False: 一个方法没消耗的可能喂给另一个, 不报 leftover 误报。
-        if cls.__init__ is object.__init__:  # 无自定义 __init__: 直接实例化
-            inst = cls()
-        else:
+
+        def prepare():
+            if cls.__init__ is object.__init__:  # 无自定义 __init__: 直接实例化
+                return cls()
             ia, ik = _bind(cls.__init__, named, attrs, dev, warn_leftover=False, param_order=param_order)
-            inst = cls(*ia, **ik)
-        ca, ck = _bind(inst.__call__, named, attrs, dev, warn_leftover=False, param_order=param_order)
-        return inst(*ca, **ck)
-    return _invoke_function(callable_fn, named, attrs, param_order)
+            return cls(*ia, **ik)
+
+        def call(inst):
+            ca, ck = _bind(inst.__call__, named, attrs, dev, warn_leftover=False, param_order=param_order)
+            return inst(*ca, **ck)
+
+        return prepare, call
+    return lambda: None, lambda _inst: _invoke_function(callable_fn, named, attrs, param_order)
+
+
+def _invoke(callable_fn, named, attrs, provider, device_id, use_device, profile=None, param_order=None):
+    """Run the callable once, return RAW outputs (no numpy cast)."""
+    prepare, call = _invoke_phases(
+        callable_fn, named, attrs, provider, device_id, use_device, profile=profile, param_order=param_order
+    )
+    return call(prepare())
 
 
 def _function_param_names(sig):
@@ -890,7 +904,8 @@ def _run_perf(callable_fn, named, attrs, provider, device_id, use_device, profil
 
     Two passes: (1) profiler pass for device_us (no empty_cache); (2) peak pass
     for peak_memory_mb (separate, reset_peak then re-invoke). device_us is the
-    per-iteration average over ``runtime`` active iterations (μs, 3 sig figs).
+    per-iteration average over ``runtime`` active iterations (μs, 3 sig figs);
+    torch.profiler 路径仅统计 __call__ 阶段。
 
     CPU / no-device -> device_us=NA. Device EXCLUSIVITY is enforced by the PARENT
     (it holds a lock around this child); this function does NOT lock. reset_peak
@@ -959,7 +974,8 @@ def _run_perf(callable_fn, named, attrs, provider, device_id, use_device, profil
 def _torch_profiler_pass(
     callable_fn, named, attrs, provider, device_id, use_device, profile, runtime, param_order=None
 ):
-    """pass 结构映射本包 xpu_profiler.torch_xpu_profiler_pass。"""
+    """映射 xpu_profiler.torch_xpu_profiler_pass：计时只覆盖 __call__，
+    构造/复位在标注外每轮执行，不计入 device_us。"""
     from .xpu_profiler import torch_xpu_profiler_pass
 
     device = profile["torch_lib"]
@@ -968,12 +984,17 @@ def _torch_profiler_pass(
     except KeyError:
         raise RuntimeError("profile missing torch_profiler/activities") from None
 
-    def invoke():
-        return _invoke(
-            callable_fn, named, attrs, provider, device_id, use_device, profile=profile, param_order=param_order
-        )
-
-    return torch_xpu_profiler_pass(invoke, runtime, device, activities_cfg, torch_lib=profile["torch_lib"])
+    prepare, call = _invoke_phases(
+        callable_fn,
+        named,
+        attrs,
+        provider,
+        device_id,
+        use_device,
+        profile=profile,
+        param_order=param_order,
+    )
+    return torch_xpu_profiler_pass(prepare, call, runtime, device, activities_cfg, torch_lib=profile["torch_lib"])
 
 
 def _tf_profiler_pass(callable_fn, named, attrs, provider, device_id, use_device, profile, runtime, param_order=None):

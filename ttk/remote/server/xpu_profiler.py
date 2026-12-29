@@ -12,7 +12,8 @@
 - torch_xpu_profiler_pass：torch.profiler Self device time（schedule wait/
   warmup/active=runtime）——activities 解析与事件聚合复用 common/profiler/
   torch_profiler 的 resolve_activities / summarize_events 共享引擎（与 E2E
-  TorchProfiler 同源，单一实现防漂移）
+  TorchProfiler 同源）；device_us 仅统计 record_function 标注的 call 阶段，
+  标注缺失时回退整轮窗口
 - tf_xpu_profiler_pass：tf.profiler.experimental + xplane.pb device plane 解析
 
 错误策略：OP 执行失败 **propagate**（→ FAIL）；仅 profiler 机制失败
@@ -33,13 +34,38 @@ from typing import Optional
 
 from ttk.core_modules.common.profiler.torch_profiler import resolve_activities, summarize_events
 
+_CALL_PHASE_ANNOTATION = "ttk_third_party_call"
 
-def torch_xpu_profiler_pass(invoke, runtime: int, device: str, activities_cfg: list, torch_lib: Optional[str] = None):
-    """torch.profiler Self device time. Returns (outputs, device_us).
 
-    invoke: 无参 callable（执行一次被测 op；OP 错误由 invoke 内部传播）。
-    device_us = per-iteration average（active window 总 self device time / runtime），
-    仅累加真实 设备 内核条目（summarize_events 的 _is_device_kernel 过滤）。
+def _subtree_device_us(evt) -> float:
+    """Sum device kernel durations under an event subtree (µs)."""
+    total = 0.0
+    stack = [evt]
+    while stack:
+        node = stack.pop()
+        for kernel in getattr(node, "kernels", None) or ():
+            total += float(getattr(kernel, "duration", 0.0) or 0.0)
+        stack.extend(getattr(node, "cpu_children", None) or ())
+    return total
+
+
+def _sum_annotated_device_us(events, annotation):
+    """汇总标注子树下的设备内核时长；无标注返回 None（调用方回退整轮窗口）。"""
+    total = None
+    for evt in events:
+        if getattr(evt, "is_user_annotation", False) and getattr(evt, "key", None) == annotation:
+            total = (total or 0.0) + _subtree_device_us(evt)
+    return total
+
+
+def torch_xpu_profiler_pass(
+    prepare, call, runtime: int, device: str, activities_cfg: list, torch_lib: Optional[str] = None
+):
+    """torch.profiler Self device time（仅 call 阶段）. Returns (outputs, device_us).
+
+    prepare(): 构造/复位（函数形式 no-op）；call(inst): 执行 __call__，OP 错误传播。
+    device_us = 标注子树内 device 内核时长均值；无标注（CPU activity 未开/
+    旧 torch）时回退整轮窗口并 log。
 
     torch_lib='npu' 时走 torch_npu.profiler（torch.profiler 采不到 NPU 内核；
     解析复用 E2E TorchNpuProfiler 的共享实现，单一实现防漂移）。
@@ -49,13 +75,19 @@ def torch_xpu_profiler_pass(invoke, runtime: int, device: str, activities_cfg: l
     （start/stop/readout）→ NA + log。
     """
     if torch_lib == "npu":
-        return _torch_npu_profiler_pass(invoke, runtime)
+        return _torch_npu_profiler_pass(prepare, call, runtime)
 
     import torch
 
     activities = resolve_activities(activities_cfg)
     device_us = 0.0
     outputs = None
+
+    def invoke():
+        inst = prepare()
+        with torch.profiler.record_function(_CALL_PHASE_ANNOTATION):
+            return call(inst)
+
     try:
         _ctx = torch.profiler.profile(
             activities=activities, schedule=torch.profiler.schedule(wait=1, warmup=1, active=runtime, repeat=1)
@@ -74,19 +106,26 @@ def torch_xpu_profiler_pass(invoke, runtime: int, device: str, activities_cfg: l
         except Exception:
             logging.exception("torch.profiler stop failed")
     try:
-        _, total_device_us, _ = summarize_events(prof.key_averages(), device)
+        call_device_us = _sum_annotated_device_us(prof.events(), _CALL_PHASE_ANNOTATION)
+        if call_device_us is None:
+            logging.warning(
+                "call-phase annotation %r not found in profiler events; device_us falls back to the whole window",
+                _CALL_PHASE_ANNOTATION,
+            )
+            _, call_device_us, _ = summarize_events(prof.key_averages(), device)
         if runtime > 0:
-            total_device_us /= runtime
-        device_us = total_device_us
+            call_device_us /= runtime
+        device_us = call_device_us
     except Exception:
-        logging.exception("torch.profiler key_averages failed; device_us=NA")
+        logging.exception("torch.profiler event aggregation failed; device_us=NA")
     return outputs, device_us
 
 
-def _torch_npu_profiler_pass(invoke, runtime: int):
+def _torch_npu_profiler_pass(prepare, call, runtime: int):
     """torch_npu.profiler 采集窗（kernel_details.csv 解析与 E2E 共享）。
 
     语义对齐 torch pass：warmup×1 + runtime 轮 active，per-iteration 平均。
+    kernel_details.csv 无标注归属，device_us 仍为整轮窗口。
     OP 执行错误由 invoke 内部传播（→ FAIL，与 torch pass 同契约）；仅
     profiler 机制失败（start/stop/readout）degrade 为 NA + log。
     """
@@ -99,6 +138,10 @@ def _torch_npu_profiler_pass(invoke, runtime: int):
     outdir = tempfile.mkdtemp(prefix="ttk_xpu_npu_prof_")
     outputs = None
     device_us = 0.0
+
+    def invoke():
+        return call(prepare())
+
     try:
         try:
             prof, start_ns = torch_npu_profile_start(outdir, warmup_count=1, active_steps=runtime)

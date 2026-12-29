@@ -9,12 +9,15 @@
 # ----------------------------------------------------------------------------
 """xpu_profiler 双 pass 契约测试（server 同源消费面）。
 
-- torch_xpu_profiler_pass：invoke 次数 = wait+warmup+runtime、outputs 透传、
-  CPU-only 下 device_us=0、未知名 activity → RuntimeError（config error 语义）
+- torch_xpu_profiler_pass：prepare/call 次数 = wait+warmup+runtime、outputs
+  透传、CPU-only 下 device_us=0、未知名 activity → RuntimeError（config error
+  语义）
+- _sum_annotated_device_us：只汇总标注子树下的设备内核，标注缺失返回 None
 - tf_xpu_profiler_pass：invoke 次数 = 2 warmup + runtime、返回形状
 - _is_device_kernel：容器 span / CPU 算子 / cuda API 事件三种身份剔除
 """
 
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -35,19 +38,27 @@ def test_is_device_kernel_filters_host_spans():
     assert not _is_device_kernel(SimpleNamespace(key="cudaLaunchKernel"))  # host API 事件
 
 
-def test_torch_xpu_profiler_pass_smoke_cpu():
+def test_torch_xpu_profiler_pass_smoke_cpu(caplog):
     from ttk.remote.server.xpu_profiler import torch_xpu_profiler_pass
 
-    calls = []
+    prepared = []
+    called = []
 
-    def invoke():
-        calls.append(1)
+    def prepare():
+        prepared.append(1)
+        return "inst"
+
+    def call(inst):
+        called.append(inst)
         return "out"
 
-    outputs, device_us = torch_xpu_profiler_pass(invoke, runtime=3, device="cuda", activities_cfg=["CPU"])
+    with caplog.at_level(logging.WARNING):
+        outputs, device_us = torch_xpu_profiler_pass(prepare, call, runtime=3, device="cuda", activities_cfg=["CPU"])
     assert outputs == "out"
-    assert len(calls) == 5  # wait(1) + warmup(1) + active(3)
+    assert len(prepared) == 5  # wait(1) + warmup(1) + active(3)
+    assert len(called) == 5
     assert device_us == 0.0  # CPU-only: no device kernel events
+    assert "call-phase annotation" not in caplog.text  # 标注命中，未走整轮回退
 
 
 def test_torch_xpu_profiler_pass_unknown_activity_raises():
@@ -56,7 +67,70 @@ def test_torch_xpu_profiler_pass_unknown_activity_raises():
     from ttk.remote.server.xpu_profiler import torch_xpu_profiler_pass
 
     with pytest.raises(ValueError, match="unknown ProfilerActivity 'WARP'"):
-        torch_xpu_profiler_pass(lambda: None, runtime=1, device="cuda", activities_cfg=["WARP"])
+        torch_xpu_profiler_pass(lambda: None, lambda _inst: None, runtime=1, device="cuda", activities_cfg=["WARP"])
+
+
+def test_sum_annotated_device_us_sums_only_annotated_subtree():
+    """只汇总目标标注子树下的设备内核；标注外与其他标注不计入。"""
+    from ttk.remote.server.xpu_profiler import _CALL_PHASE_ANNOTATION, _sum_annotated_device_us
+
+    def kernel(duration):
+        return SimpleNamespace(duration=duration)
+
+    annotated = SimpleNamespace(
+        is_user_annotation=True,
+        key=_CALL_PHASE_ANNOTATION,
+        kernels=[],
+        cpu_children=[
+            SimpleNamespace(
+                is_user_annotation=False, key="aten::add", kernels=[kernel(2.0), kernel(3.0)], cpu_children=[]
+            ),
+            SimpleNamespace(
+                is_user_annotation=False,
+                key="aten::mul",
+                kernels=[kernel(1.5)],
+                cpu_children=[
+                    SimpleNamespace(is_user_annotation=False, key="aten::copy_", kernels=[kernel(0.5)], cpu_children=[])
+                ],
+            ),
+        ],
+    )
+    outside = SimpleNamespace(is_user_annotation=False, key="aten::ones", kernels=[kernel(99.0)], cpu_children=[])
+    other = SimpleNamespace(is_user_annotation=True, key="user_annotation", kernels=[kernel(7.0)], cpu_children=[])
+
+    assert _sum_annotated_device_us([outside, annotated, other], _CALL_PHASE_ANNOTATION) == 7.0
+    assert _sum_annotated_device_us([outside], _CALL_PHASE_ANNOTATION) is None
+
+
+def test_sum_annotated_device_us_multiple_annotations():
+    """多轮 active 的标注逐轮累加（调用方再除以 runtime 得每轮均值）。"""
+    from ttk.remote.server.xpu_profiler import _CALL_PHASE_ANNOTATION, _sum_annotated_device_us
+
+    def annotation(duration):
+        return SimpleNamespace(
+            is_user_annotation=True,
+            key=_CALL_PHASE_ANNOTATION,
+            kernels=[SimpleNamespace(duration=duration)],
+            cpu_children=[],
+        )
+
+    events = [annotation(1.0), annotation(2.5), annotation(0.5)]
+    assert _sum_annotated_device_us(events, _CALL_PHASE_ANNOTATION) == 4.0
+
+
+def test_sum_annotated_device_us_real_profiler_cpu():
+    """真实 profiler 事件树：标注可见且可遍历（CPU 无设备内核，汇总为 0）。"""
+    import torch.profiler as prof
+
+    from ttk.remote.server.xpu_profiler import _CALL_PHASE_ANNOTATION, _sum_annotated_device_us
+
+    schedule = prof.schedule(wait=1, warmup=1, active=2, repeat=1)
+    with prof.profile(activities=[prof.ProfilerActivity.CPU], schedule=schedule) as p:
+        for _ in range(4):
+            with prof.record_function(_CALL_PHASE_ANNOTATION):
+                torch.ones(2) + 1
+            p.step()
+    assert _sum_annotated_device_us(p.events(), _CALL_PHASE_ANNOTATION) == 0.0
 
 
 def test_tf_xpu_profiler_pass_smoke_cpu():

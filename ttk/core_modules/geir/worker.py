@@ -213,7 +213,6 @@ def _absorb_fields(result, mode_result):
         result.precision = mode_result.precision
         result.passed = True
         result.precision_status = mode_result.precision_status
-        result.log = mode_result.log
 
 
 def _profiling_end_print(result):
@@ -793,7 +792,7 @@ def _prof_path(switches, testcase, mode) -> str:
 
 def _pack_result(mode, exec_result, compared, xpu_results, testcase):
     """打包：mode → cst_/dyn_ 槽位 + det_status + xpu_metrics + bcid（passed 三态透传）。"""
-    precision, log_str, passed, metrics = compared
+    precision, _log_str, passed, metrics = compared
     xpu_metrics = format_xpu_metrics(xpu_results) if xpu_results else {}
     result = GeirReturnStructure()
     result.precision = precision
@@ -802,7 +801,6 @@ def _pack_result(mode, exec_result, compared, xpu_results, testcase):
         result.precision_status = "SKIP"
     else:
         result.precision_status = "PASS" if passed else "FAIL"
-    result.log = log_str
     result.xpu_metrics = xpu_metrics
     result.deterministic_status = exec_result.det_status
     # batch 一致性 id 回传（在 TestcaseBase 派生；对齐 framework_api 形态，

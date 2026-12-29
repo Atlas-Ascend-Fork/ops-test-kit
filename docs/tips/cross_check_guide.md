@@ -91,7 +91,7 @@ python3 -m ttk kernel -i cases.csv --config ttk.conf.yaml --xpu-perf
 | 精度比对 | 不影响（仍按默认比对） | 替换为三方比对 |
 | 结果落列 | `xpu_metrics` | `precision_status` + `xpu_metrics` |
 
-`xpu_metrics` 含各 provider 的 `status`、`api`、`device_us`、`peak_memory_mb`。
+`xpu_metrics` 含各 provider 的 `status`、`api`、`device_us`、`peak_memory_mb`。`device_us` 为每个 active 轮设备内核时长的均值：torch.profiler 后端只统计 `__call__` 阶段（构造/复位不计入），torch_npu 后端仍为整轮窗口。
 
 ## 四、参数约束
 
