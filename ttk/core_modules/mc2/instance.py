@@ -74,7 +74,7 @@ class Mc2RunConfig:
             "world_size": self.world_size,
             "ep_size": self.ep,
             "tp_size": self.tp,
-            "comm_engine": _comm_engine(self.scene, self.soc),
+            "comm_engine": _comm_engine(self.scene, self.soc, self.comm_mode or ""),
             "comm_type": 0,
         }
 
@@ -126,6 +126,40 @@ def _comm_engine(scene: str, soc: str, comm_mode: str = "") -> int:
     return default
 
 
+#: comm_mode values the engine table below knows about. Anything else falls back
+#: to the platform default (as the reference did), with a warning so a typo does
+#: not silently build the wrong domain.
+_KNOWN_COMM_MODES = ("ccu", "aiv_urma", "ai_cpu", "aicpu", "None")
+
+
+def _table_comm_mode(cases: List[Dict[str, Any]]) -> str:
+    """The single comm_mode the selected cases agree on, or "" when they carry none.
+
+    The reference took ``data[0]``'s ``comm_mode`` and ignored the rest, so a table
+    that mixed engines silently ran the remaining rows on the first row's domain
+    (an ``ai_cpu`` domain fails the ``ccu`` rows with EZ9999 / 561000 deep in the
+    device call). Report the conflict here instead, and let the caller split the
+    table or pin one engine with ``--comm-mode``.
+    """
+    modes: List[str] = []
+    for case in cases:
+        mode = case.get("comm_mode")
+        # parse_cell turns a numeric cell into a number; compare as text.
+        mode = "" if mode is None else str(mode).strip()
+        # "" / None / "None" all mean "no preference": the platform default applies.
+        if mode in ("", "None"):
+            continue
+        if mode not in modes:
+            modes.append(mode)
+    if len(modes) > 1:
+        raise ValueError(
+            "selected cases mix comm_mode values "
+            f"({', '.join(sorted(modes))}); one run builds one HCCL domain -- "
+            "split the table or pass --comm-mode to pin one engine"
+        )
+    return modes[0] if modes else ""
+
+
 class Mc2Instance:
     """One mc2 run."""
 
@@ -133,6 +167,7 @@ class Mc2Instance:
         self.config = config
         self.cases: List[Dict[str, Any]] = []
         self.device_ids: List[int] = []
+        self.comm_engine: int = 0
 
     # ── stages ──
 
@@ -164,6 +199,26 @@ class Mc2Instance:
                 f"no case selected from {self.config.table} (sheet {self.config.sheet!r}); check the table and --ti"
             )
 
+        # --comm-mode pins the engine; otherwise take it from the table's comm_mode
+        # column, as the reference's get_comm_engine did. Either way one run builds
+        # one HCCL domain, so every case in it agrees on the engine -- both the
+        # domain and the ``comm_mode`` the operator adapter passes to the op, or the
+        # two disagree and the device call fails with EZ9999 / 561000.
+        cli_comm_mode = (self.config.comm_mode or "").strip()
+        comm_mode = cli_comm_mode if cli_comm_mode else _table_comm_mode(self.cases)
+        if comm_mode and comm_mode not in _KNOWN_COMM_MODES:
+            logging.warning(
+                "[mc2] unknown comm_mode %r; falling back to the platform default engine (known: %s)",
+                comm_mode,
+                ", ".join(_KNOWN_COMM_MODES),
+            )
+        self.comm_engine = _comm_engine(self.config.scene, self.config.soc, comm_mode)
+        for case in self.cases:
+            case["comm_engine"] = self.comm_engine
+            if comm_mode:
+                case["comm_mode"] = comm_mode
+        logging.info("[mc2] comm_mode=%s -> comm_engine=%d", comm_mode or "<default>", self.comm_engine)
+
         world_size = int(self.config.world_size or 1)
         physical = self._physical_devices()
         self.device_ids = resolve_device_ids(self.config.devices, world_size, physical)
@@ -190,7 +245,7 @@ class Mc2Instance:
                 weight_same=int(self.config.weight_same or 0),
                 ep=int(self.config.ep or 0),
                 tp=int(self.config.tp or 0),
-                comm_engine=_comm_engine(self.config.scene, self.config.soc, self.config.comm_mode or ""),
+                comm_engine=self.comm_engine,
                 soc=self.config.soc or "910B",
                 recheck_num=int(self.config.recheck_num or 0),
                 recheck_base_seed=int(self.config.recheck_base_seed or 1000),
@@ -223,6 +278,7 @@ class Mc2Instance:
         print(f"sheet      : {self.config.sheet}")
         print(f"--ti       : {list(self.config.indexes)}")
         print(f"world_size : {self.config.world_size}")
+        print(f"comm_engine: {self.comm_engine}")
         print(f"devices    : rank -> {self.device_ids}")
         print(f"cases      : {len(self.cases)}")
         for index, case in enumerate(self.cases, 1):

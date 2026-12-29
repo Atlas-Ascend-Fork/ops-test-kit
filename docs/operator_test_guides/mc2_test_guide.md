@@ -186,7 +186,7 @@ for n, r in enumerate(rows[1:]):
 | `--plat` / `--platform` | SoC 版本，与其它通路同一写法，如 `--plat=Ascend950PR_9589`；缺省由主机自动探测 |
 | `--devices` | 物理卡编号表达式 |
 | `--ep` / `--tp` | EP / TP 域大小，双通信域用例使用 |
-| `--comm-mode` | 通信引擎选择：`ccu` / `ai_cpu` / `None` |
+| `--comm-mode` | 通信引擎选择：`ccu` / `ai_cpu` / `None`；不填则取用例表的 `comm_mode` 列 |
 | `--weight-same` | 置 1 时各 device 使用相同权重，allgather 用例额外校验 md5 |
 | `--master-ip` / `--master-port` | 多机场景的主节点地址 |
 | `--server-num` / `--server-index` / `--dev-num` | 多机场景的节点划分 |
@@ -210,6 +210,7 @@ for n, r in enumerate(rows[1:]):
 | `output_dtype` | 否 | 输出 dtype |
 | `is_bias` / `is_trans_b` | 否 | 是否带 bias / 是否转置权重 |
 | `reduce_op` | 否 | 规约算子：`sum` / `max` / `min`，缺省 `sum` |
+| `comm_mode` | 否 | 通信引擎选择：`ccu` / `ai_cpu` / `None`；整批须一致，见[通信引擎](#soc-与通信引擎) |
 
 其余列（各类量化参数、格式、标志位等）由算子实现自行读取，框架不解释。
 
@@ -259,6 +260,14 @@ for n, r in enumerate(rows[1:]):
 
 `--plat` 与其它通路同名同义，取 CANN 的 SoC 版本名（如 `Ascend950PR_9589`）。
 框架据此推出算子代码使用的短标签，再按短标签选择默认通信引擎，一般无需干预：
+
+一次运行只建一个 HCCL 通信域，引擎只有一个人选，按下面的顺序确定：
+
+1. 命令行 `--comm-mode` 有值 → 用它，并覆盖表里每行的 `comm_mode`；
+2. 否则用表里的 `comm_mode` 列（`ccu` / `aiv_urma` → 6，`ai_cpu` / `aicpu` → 2，
+   空 / `None` 视为未指定，走平台默认值）；
+3. 选中的用例里若出现多个不同的 `comm_mode`，直接报错，提示拆表或用 `--comm-mode`
+   固定一个引擎——避免像参考实现那样只取首行、把其余行带到错的通信域上。
 
 | 平台 | `--plat` 取值示例 | 框架标签 | 默认 `comm_engine` |
 |------|------------------|---------|-------------------|
