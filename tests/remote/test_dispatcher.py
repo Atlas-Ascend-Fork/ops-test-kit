@@ -103,6 +103,48 @@ class TestSerializationRoundtrip:
 
 
 class TestInputSchema:
+    @pytest.mark.parametrize(("method", "value"), [("nearest", 0.5), ("bilinear", 0.0)])
+    def test_padded_names_preserve_wrapper_attrs(self, method, value):
+        from ttk.remote.dispatcher import dispatch_to_remote
+        from ttk.remote.server.executor import _bind, match_params_v1
+
+        def crop_and_resize(image, boxes, box_indices, crop_size, method, extrapolation_value):
+            return method, float(extrapolation_value)
+
+        inputs = [np.zeros((1, 2, 2, 1)), np.zeros((1, 4)), np.array([0]), np.array([2, 2])]
+        names = ["image", "boxes", "box_indices", "crop_size", "method", "extrapolation_value"]
+        with patch("ttk.remote.dispatcher._dispatch_loop") as send:
+            dispatch_to_remote(
+                "tf.image.crop_and_resize",
+                inputs,
+                input_names=names,
+                provider="tf",
+                attrs={"method": method, "extrapolation_value": value},
+            )
+        headers = send.call_args.args[0].headers
+        assert headers["X-Input-Count"] == "4"
+        named = match_params_v1(json.loads(headers["X-Input-Schema"]), inputs)
+        args, kwargs = _bind(crop_and_resize, named, json.loads(headers["X-Attrs"]), device="cpu")
+        assert crop_and_resize(*args, **kwargs) == (method, value)
+
+    def test_explicit_slots_and_missing_optional_names_keep_their_positions(self):
+        from ttk.remote.dispatcher import dispatch_to_remote
+
+        with patch("ttk.remote.dispatcher._dispatch_loop") as send:
+            dispatch_to_remote(
+                "test",
+                [[np.zeros(2), np.ones(2)], None],
+                input_names=["values", "mask", "flag", "optional"],
+                attrs={"values": 1, "mask": True, "flag": False},
+            )
+        headers = send.call_args.args[0].headers
+        schema = json.loads(headers["X-Input-Schema"])
+        assert headers["X-Input-Count"] == "2"
+        assert [slot["name"] for slot in schema] == ["values", "mask", "optional"]
+        assert schema[0]["indices"] == [0, 1]
+        assert schema[1]["index"] is None
+        assert schema[2]["index"] is None
+
     def test_build_schema_tensor_list(self):
         # 守卫：list slot 发 indices + 真实 dtype（卡 index/dtype 错配）
         import numpy as np

@@ -255,7 +255,12 @@ def _slot_logical_dtype(entry):
 
 
 def _build_input_schema(
-    inputs: list, input_names: list, input_formats: Optional[list] = None, input_dtypes: Optional[list] = None
+    inputs: list,
+    input_names: list,
+    input_formats: Optional[list] = None,
+    input_dtypes: Optional[list] = None,
+    *,
+    attrs: Optional[dict] = None,
 ) -> list:
     """Build X-Input-Schema from inputs and their names.
 
@@ -309,8 +314,11 @@ def _build_input_schema(
         else:  # ndarray（含 0-d）/ numpy 标量 —— 单叶子,直接用 slot
             schema.append({"name": name, "index": fi, "dtype": _dtype_name(slot), "format": fmt, "logical_dtype": ldt})
             fi += 1
-    # names 多于 inputs:尾部补 index:null
+    # 无注解的 wrapper 标量可能也在 input_names 中。只跳过由 attrs 提供的
+    # 尾部名字，避免占位 None 覆盖真值。上方显式传入的 None 槽仍按原样下发。
     for name in input_names[len(inputs) :]:
+        if attrs is not None and name in attrs:
+            continue
         schema.append({"name": name, "index": None, "dtype": None, "format": None, "logical_dtype": None})
     return schema
 
@@ -938,7 +946,7 @@ def dispatch_to_remote(
 
     # KERNEL no-spec (api=None) relies on the server's _resolve_3party_api to
     # derive the API from op_name/op_type — do NOT infer client-side.
-    schema = _build_input_schema(inputs, input_names or [], input_formats, input_dtypes)
+    schema = _build_input_schema(inputs, input_names or [], input_formats, input_dtypes, attrs=attrs)
     meta = _RequestMeta(
         op_name=op_name,
         op_type=op_type,
