@@ -36,7 +36,6 @@ from ....utilities import FORMAT_CODES, dense_base_axes
 from ...common.invoke import Invoke
 from ...common.profiler import ProfilerConfig, get_profiler
 from ..utils import (
-    WARMUP_COUNT,
     compute_output_md5,
     finalize_det_status,
     inplace_nps,
@@ -349,25 +348,7 @@ def _run_compiled(
     run_count = switches.run_time
     by_kwargs = mutable_kwargs is not None
 
-    if round_reset is not None:
-        round_reset()
-    result = compiled(*args, **kwargs)
-    backend.synchronize(dev_id)
-    result_nps = backend.result_to_numpy(result, copy=is_inplace)
-    _restore_after_first_call(args, kwargs, is_inplace, self_mutable, inplace_backups, mutable_kwargs)
-
-    # 图模式 warmup 与 eager 对齐：在 profiler 窗口内、schedule 的 warmup
-    # step 中执行（按 step 语义丢弃）。torchair 图首次 kernel 事件与
-    # step-tag 建立存在竞态（首行 StepId=''），由本就要丢弃的 warmup
-    # 调用吸收，计时轮全部落在 active step 且归因完整。
     warmup_in_window = switches.warmup and profiling_enabled
-    # 非 aclgraph 的可变位逐轮克隆多备一份给 warmup（末轮用原始张量）；
-    # aclgraph 走循环顶 copy_ 复位，无逐轮克隆。
-    clone_count = 0 if is_aclgraph else run_count - 1 + (1 if warmup_in_window else 0)
-    original_tensors, inplace_clones = _prepare_mutable_rounds(
-        args, kwargs, backend, is_inplace, self_mutable, inplace_backups, mutable_kwargs, clone_count
-    )
-
     profiler = get_profiler(
         api_name,
         backend,
@@ -377,12 +358,27 @@ def _run_compiled(
             dev_id=dev_id,
             enabled=profiling_enabled,
             aclgraph=is_aclgraph,
-            warmup_count=WARMUP_COUNT if warmup_in_window else 0,
+            graph_replays=run_count,
             graph=True,
         ),
     )
     md5_list = []
+    # NPU 图模式在首次执行前启动采集，保留首调时建立的模型归属。
     with profiler:
+        if round_reset is not None:
+            round_reset()
+        result = compiled(*args, **kwargs)
+        backend.synchronize(dev_id)
+        result_nps = backend.result_to_numpy(result, copy=is_inplace)
+        _restore_after_first_call(args, kwargs, is_inplace, self_mutable, inplace_backups, mutable_kwargs)
+
+        # 非 aclgraph 的可变位逐轮克隆多备一份给 warmup（末轮用原始张量）；
+        # aclgraph 走循环顶 copy_ 复位，无逐轮克隆。
+        clone_count = 0 if is_aclgraph else run_count - 1 + (1 if warmup_in_window else 0)
+        original_tensors, inplace_clones = _prepare_mutable_rounds(
+            args, kwargs, backend, is_inplace, self_mutable, inplace_backups, mutable_kwargs, clone_count
+        )
+
         if warmup_in_window:
             if round_reset is not None:
                 round_reset()
@@ -398,9 +394,11 @@ def _run_compiled(
                     if clones:
                         args[_idx] = clones[-1]
                 compiled(*args, **kwargs)
+        # 首调和可选预热留在第 0 步，每次正式执行独占一步。
+        if profiling_enabled:
             backend.synchronize(dev_id)
-            profiler.step()
         for i in range(run_count):
+            profiler.step()
             if round_reset is not None:
                 round_reset()
             if is_aclgraph:

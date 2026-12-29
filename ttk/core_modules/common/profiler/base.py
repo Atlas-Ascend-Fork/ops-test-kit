@@ -38,7 +38,7 @@ class KernelInfo:
 class KernelDetails:
     kernels: List[KernelInfo] = field(default_factory=list)
     total_device_us: float = 0.0
-    total_cpu_us: float = 0.0
+    total_cpu_us: Optional[float] = 0.0
 
 
 @dataclass
@@ -69,6 +69,7 @@ class ProfilerConfig:
     aclgraph: bool = False
     graph: bool = False
     api_name: str = ""
+    graph_replays: int = 0
 
 
 def _self_device_time(evt, device: str, device_time_attr: Optional[str] = None) -> float:

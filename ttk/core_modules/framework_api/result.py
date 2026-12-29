@@ -134,7 +134,8 @@ class FrameworkApiReturnStructure(ReturnStructureBase):
                 setattr(self, f"{prefix}device_perf_us", "----")
             if profile_result.kernel_details:
                 kd = profile_result.kernel_details
-                setattr(self, f"{prefix}cpu_perf_us", f"{kd.total_cpu_us:.3f}")
+                cpu_us = "----" if kd.total_cpu_us is None else f"{kd.total_cpu_us:.3f}"
+                setattr(self, f"{prefix}cpu_perf_us", cpu_us)
                 setattr(self, f"{prefix}kernel_count", str(len(kd.kernels)))
                 setattr(
                     self,

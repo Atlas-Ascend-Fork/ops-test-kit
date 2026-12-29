@@ -14,16 +14,21 @@ torch 生态的两个互斥分支（factory 按 torch.* 前缀二选一，永不
 
 - TorchProfiler：torch.profiler（torch.* 非 NPU——CPU 本地 / 远端加速卡同构）
 - TorchNpuProfiler：torch_npu.profiler（torch.*/torch_npu.* × NPU——dispatcher
-  可见、schedule 采集时 step 过滤、aclgraph Model ID 过滤）
+  可见、schedule 采集时 step 过滤、图模式 Model ID 过滤）
 - resolve_activities / summarize_events / _is_device_kernel：共享引擎，
   E2E TorchProfiler 与 server 的 torch_xpu_profiler_pass 同源消费
   （activities 数据驱动解析 + key_averages 事件树拍平聚合）
 """
 
 import csv
+import json
 import logging
+import math
 import os
 import time
+from bisect import bisect_right
+from collections import Counter, defaultdict
+from decimal import Decimal
 from typing import Optional
 
 from .base import (
@@ -227,13 +232,8 @@ def find_npu_profile_csv(outdir: str, start_time_ns: int, filename: str, context
 def _kernel_row_value(row, graph=False):
     """Return (name, duration_us) for a row worth counting, else None.
 
-    两条规则（按采集形态；graph 内不区分 torchair cst/dyn 与 aclgraph）：
-    - eager：空 Step Id 行是 warmup 逃逸（实测偶发），丢弃；不看 Model ID
-      ——eager 算子本在图外、CANN 恒标 UINT32_MAX，按它过滤会全数误丢。
-    - graph：warmup 调用在 schedule 的 warmup step 内执行、不进导出（实测
-      4 次执行只导出 3 行），空 Step Id 行只可能是计时调用的归因缺失（CST
-      首个回放确定性缺失），保留；图外杂活（staging/填充/复位拷贝）CANN
-      标 UINT32_MAX Model ID，丢弃。
+    eager 丢弃预热逃逸的空 Step 行。图模式按 Model ID 排除图外任务。
+    提前启动采集的图模式还需在汇总前排除首调和预热。
     """
     if graph:
         try:
@@ -252,11 +252,101 @@ def _kernel_row_value(row, graph=False):
     return (name, duration) if name and duration > 0 else None
 
 
-def parse_kernel_details_csv(csv_path, aclgraph=False, graph=False, *, core_metrics=None):
+def _read_graph_trace(csv_path, replay_count):
+    """仅缺步时读取同目录 trace，保留微秒时间戳中的纳秒位。"""
+    logging.info("Resolving missing graph steps from the trace for %s", csv_path)
+    with open(os.path.join(os.path.dirname(csv_path), "trace_view.json"), encoding="utf-8-sig") as stream:
+        events = json.load(stream, parse_float=Decimal)
+    if isinstance(events, dict):
+        events = events["traceEvents"]
+
+    # TorchAir 和 ACLGraph 的提交接口不同，按 CANN 主机事件与 MODEL_EXECUTE 的连接号配对。
+    cann_pids = {
+        e["pid"] for e in events if e.get("name") == "process_name" and (e.get("args") or {}).get("name") == "CANN"
+    }
+    steps, launches, models = [], defaultdict(list), defaultdict(list)
+    for event in events:
+        if event.get("ph") != "X":
+            continue
+        name = event.get("name", "")
+        args = event.get("args") or {}
+        connection = args.get("connection_id")
+        if name.startswith("ProfilerStep#"):
+            start = Decimal(event["ts"])
+            steps.append((int(name.split("#", 1)[1]), start, start + Decimal(event["dur"])))
+        elif connection is not None and (event.get("pid") in cann_pids or name.endswith("aclmdlRIExecuteAsync")):
+            launches[connection].append(event.get("ts"))
+        elif name == "MODEL_EXECUTE":
+            models[str(args.get("Model Id"))].append((event.get("ts"), connection))
+
+    if sorted(i for i, _, _ in steps) != list(range(replay_count + 1)):
+        raise ValueError("incomplete or duplicate graph profiler steps")
+    counts = Counter(conn for records in models.values() for _, conn in records)
+    return steps, launches, models, counts
+
+
+def _model_replays(trace, model):
+    """只校验待补步号的模型。按连接号找提交所在的主机步，按设备执行起点划分各轮。"""
+    steps, launches, models, counts = trace
+    starts, indices = [], []
+    for start, connection in sorted((Decimal(ts), conn) for ts, conn in models[model]):
+        if counts[connection] != 1 or len(launches[connection]) != 1:
+            raise ValueError(f"missing or ambiguous graph launch for model {model}")
+        launch = Decimal(launches[connection][0])
+        matches = [step for step, begin, end in steps if begin <= launch < end]
+        if len(matches) != 1:
+            raise ValueError("Graph launch has no unique profiler step")
+        step = matches[0]
+        if not start.is_finite() or (starts and (start <= starts[-1] or step < indices[-1])):
+            raise ValueError("inconsistent graph execution order")
+        starts.append(start)
+        indices.append(step)
+    # 缺失整次执行时，不能把本轮的核误归到上一轮或预热。
+    if not set(range(1, len(steps))).issubset(indices):
+        raise ValueError(f"incomplete graph model executions for model {model}")
+    return starts, indices
+
+
+def _kernel_samples(reader, graph, replay_count, csv_path):
+    """首调和预热在第 0 步，正式回放的图内核及次数须一致。"""
+    replays = [Counter() for _ in range(replay_count)]
+    trace, models = None, {}
+    for row in reader:
+        value = _kernel_row_value(row, graph)
+        if value is None:
+            continue
+        name, duration = value
+        if replays:
+            model = row["Model ID"].strip()
+            step = (row.get("Step Id") or "").strip()
+            if not step:
+                trace = trace or _read_graph_trace(csv_path, replay_count)
+                if model not in models:
+                    models[model] = _model_replays(trace, model)
+                step = _missing_replay_step(row, *models[model])
+            if step == "0":
+                continue
+            if not step.isdecimal() or not 1 <= int(step) <= replay_count or not math.isfinite(duration):
+                raise ValueError(f"invalid graph replay sample at step {step!r}")
+            replays[int(step) - 1][(model, name)] += 1
+        yield row, name, duration
+    if replays and any(step != replays[0] for step in replays[1:]):
+        raise ValueError("incomplete or inconsistent graph replay steps")
+
+
+def _missing_replay_step(row, starts, indices):
+    start = Decimal(row["Start Time(us)"])
+    index = bisect_right(starts, start) - 1
+    if not start.is_finite() or index < 0:
+        raise ValueError("Graph kernel has no matching model execution")
+    return str(indices[index])
+
+
+def parse_kernel_details_csv(csv_path, aclgraph=False, graph=False, *, core_metrics=None, repeat_count=0):
     """Parse kernel_details.csv for per-kernel device timing.
 
     过滤规则见 _kernel_row_value（eager 丢空 Step Id / graph 统一丢图外
-    Model ID，aclgraph 归 graph 规则）。ACLGraph timing includes all
+    Model ID，aclgraph 归 graph 规则）。Graph timing includes all
     captured models, but not graph-external input copies.
 
     E2E TorchNpuProfiler 与 remote server torch pass 共享（单一实现防漂移）。
@@ -264,19 +354,20 @@ def parse_kernel_details_csv(csv_path, aclgraph=False, graph=False, *, core_metr
     use_graph = graph or aclgraph
     kernels_map = {}  # name -> {total_us, calls, max_us, min_us}
     total_device_us = 0.0
+    replay_count = repeat_count if use_graph else 0
 
     try:
         with open(csv_path, encoding="utf-8-sig", newline="") as f:
             reader = csv.DictReader(f)
+            if replay_count and reader.fieldnames:
+                aliases = {"Step ID": "Step Id", "Model Id": "Model ID"}
+                aliases = {k: v for k, v in aliases.items() if v not in reader.fieldnames}
+                reader.fieldnames = [aliases.get(h, h) for h in reader.fieldnames]
             if use_graph and "Model ID" not in (reader.fieldnames or ()):
                 label = "ACLGraph" if aclgraph else "Graph-mode"
                 logging.warning("%s performance unavailable: Model ID missing in %s", label, csv_path)
                 return [], 0.0
-            for row in reader:
-                value = _kernel_row_value(row, use_graph)
-                if value is None:
-                    continue
-                name, duration = value
+            for row, name, duration in _kernel_samples(reader, use_graph, replay_count, csv_path):
                 if core_metrics is not None:
                     core_metrics.add(row)
                 total_device_us += duration
@@ -295,6 +386,8 @@ def parse_kernel_details_csv(csv_path, aclgraph=False, graph=False, *, core_metr
                     info["min_us"] = min(info["min_us"], duration)
     except Exception as e:
         logging.warning(f"Failed to parse {csv_path}: {e}")
+        if replay_count:
+            return [], 0.0
 
     if aclgraph:
         if kernels_map:
@@ -323,13 +416,36 @@ def parse_kernel_details_csv(csv_path, aclgraph=False, graph=False, *, core_metr
     return kernels, total_device_us
 
 
-def parse_operator_cpu_time(csv_path):
+# operator_details.csv 没有 Step Id，用两个空标记框定回放，避免把编译和预热计入 Host 耗时。
+_REPLAY_BEGIN = "TTK:GraphBegin"
+_REPLAY_END = "TTK:GraphEnd"
+
+
+def _mark_replay_boundary(name):
+    from torch.autograd.profiler import record_function
+
+    with record_function(name):
+        pass
+
+
+def parse_operator_cpu_time(csv_path, *, capture_replays=False):
     """Parse operator_details.csv for total CPU time."""
     total_cpu_us = 0.0
     try:
-        with open(csv_path, newline="") as f:
+        with open(csv_path, encoding="utf-8-sig", newline="") as f:
             reader = csv.DictReader(f)
+            active = not capture_replays
             for row in reader:
+                if capture_replays:
+                    if row.get("Name") == _REPLAY_BEGIN:
+                        active = True
+                        continue
+                    if row.get("Name") == _REPLAY_END:
+                        if active:
+                            return total_cpu_us
+                        break
+                    if not active:
+                        continue
                 try:
                     cpu_us = float(row.get("Host Self Duration(us)", 0))
                 except (ValueError, TypeError):
@@ -337,6 +453,9 @@ def parse_operator_cpu_time(csv_path):
                 total_cpu_us += cpu_us
     except Exception as e:
         logging.warning(f"Failed to parse {csv_path}: {e}")
+    if capture_replays:
+        logging.warning("Graph host performance unavailable: missing replay boundaries in %s", csv_path)
+        return None
     return total_cpu_us
 
 
@@ -360,20 +479,31 @@ class TorchNpuProfiler(FrameworkProfiler):
         self._aclgraph = config.aclgraph
         # aclgraph 是图模式的子集（torch.compile + npugraph_ex），过滤规则共用 graph
         self._graph = config.graph or config.aclgraph
+        self.capture_replays = config.graph_replays if self._graph else 0
         self._start_time_ns = 0
         self._prof = None
 
     def __enter__(self):
-        self._prof, self._start_time_ns = torch_npu_profile_start(self._outdir, self._warmup_count)
+        self._replaying = False
+        # 图模式采集第 0 步以保留首调信息，汇总只计其后的正式执行。
+        warmup = 0 if self.capture_replays else self._warmup_count
+        self._prof, self._start_time_ns = torch_npu_profile_start(
+            self._outdir, warmup, active_steps=self.capture_replays + 1
+        )
         return self
 
     def step(self):
         if self._prof:
             self._prof.step()
+            if self.capture_replays and not self._replaying:
+                _mark_replay_boundary(_REPLAY_BEGIN)
+                self._replaying = True
 
     def __exit__(self, *exc):
         if self._prof:
             try:
+                if self._replaying:
+                    _mark_replay_boundary(_REPLAY_END)
                 self._prof.step()
             finally:
                 self._prof.stop()
@@ -384,19 +514,23 @@ class TorchNpuProfiler(FrameworkProfiler):
 
         kernels = []
         total_device_us = 0.0
-        total_cpu_us = 0.0
+        total_cpu_us = None if self.capture_replays else 0.0
         core_metrics = CoreMetrics(self._api_name)
 
         if kernel_csv:
             kernels, total_device_us = parse_kernel_details_csv(
-                kernel_csv, aclgraph=self._aclgraph, graph=self._graph, core_metrics=core_metrics
+                kernel_csv,
+                aclgraph=self._aclgraph,
+                graph=self._graph,
+                core_metrics=core_metrics,
+                repeat_count=self.capture_replays,
             )
             if not kernels and not self._aclgraph:
                 logging.warning(
                     "NPU performance unavailable: no device kernel records with valid Step Id in %s", kernel_csv
                 )
         if operator_csv:
-            total_cpu_us = parse_operator_cpu_time(operator_csv)
+            total_cpu_us = parse_operator_cpu_time(operator_csv, capture_replays=bool(self.capture_replays))
 
         return ProfileResult(
             elapsed_us=total_device_us / max(repeat_count, 1),
@@ -406,7 +540,7 @@ class TorchNpuProfiler(FrameworkProfiler):
                 total_cpu_us=total_cpu_us,
             ),
             source="torch_npu",
-            core_metrics=core_metrics.result(),
+            core_metrics=core_metrics.result() if kernels else {},
         )
 
     def _find_csv(self, filename):
