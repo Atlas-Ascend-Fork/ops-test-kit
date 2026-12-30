@@ -44,6 +44,7 @@ class Mc2RunConfig:
         "recheck_base_seed",
         "recheck_level",
         "devices",
+        "case_isolation",
         "dry_run",
     )
 
@@ -249,6 +250,7 @@ class Mc2Instance:
                 soc=self.config.soc or "910B",
                 recheck_num=int(self.config.recheck_num or 0),
                 recheck_base_seed=int(self.config.recheck_base_seed or 1000),
+                case_isolation=str(self.config.case_isolation or "shared"),
             )
         )
         if errors:

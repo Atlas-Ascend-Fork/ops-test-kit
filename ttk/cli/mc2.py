@@ -11,7 +11,7 @@
 """``ttk mc2``: the mc2 case table path.
 
 The argument names match ``mc2_test.py`` so an existing run script only needs its
-command prefix replaced; ``--devices`` and ``--dry-run`` are the only additions.
+command prefix replaced; ``--devices``, ``--case-isolation`` and ``--dry-run`` are extensions.
 """
 
 import logging
@@ -41,7 +41,7 @@ def register_mc2_command(subparsers):
 
 def _add_case_args(parser):
     group = parser.add_argument_group("case table")
-    add_input_arg(group, help_text="Case table (csv or xlsx), kept outside the repo")
+    add_input_arg(group, help_text="Case table (CSV or XLSX)")
     add_sheet_arg(group)
     group.add_argument(
         "--ti",
@@ -113,6 +113,13 @@ def _add_extra_args(parser):
         help="physical device ids for rank 0..N-1 ('2,3' / '0-3' / '0-7,^3'); "
         "omit to use 0..world_size-1 like mc2_test",
     )
+    group.add_argument(
+        "--case-isolation",
+        dest="case_isolation",
+        default="shared",
+        choices=["shared", "process"],
+        help="shared: reuse one worker/domain for all cases; process: one fresh rank-process group per case",
+    )
     group.add_argument("--dry-run", dest="dry_run", action="store_true", help="parse and validate only; run nothing")
 
 
@@ -137,6 +144,7 @@ def _handle_mc2(args):
         recheck_base_seed=args.recheck_base_seed,
         recheck_level=args.recheck_level,
         devices=args.devices,
+        case_isolation=args.case_isolation,
         dry_run=args.dry_run,
     )
     instance = Mc2Instance(config)

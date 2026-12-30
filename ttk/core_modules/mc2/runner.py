@@ -10,18 +10,16 @@
 
 """Per-rank process orchestration.
 
-One process per rank, exactly like the reference: the HCCL communicator lives for the
-whole case list so batch runs pay the setup once.  The only deliberate difference is the
-device each rank binds to -- it comes from ``resolve_device_ids`` instead of
-``rank - server_index * dev_num``, so a run can use any free cards.
+Shared batches start one process per rank and reuse the communication domain.
+Process isolation starts a fresh group for each case. Both modes use the
+device mapping from ``resolve_device_ids``.
 """
 
 import logging
 import os
 import random
 import time
-import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Dict, List, Sequence
 
 __all__ = ["RankRunner", "run_by_scene"]
@@ -60,31 +58,33 @@ class RankRunner:
         # the moment the first rank binds it. On a shared host a random pick collides with
         # other people's runs, which surfaced as ``EADDRINUSE`` and a dead 500s wait.
         self.port = port or _free_port()
-        self.errors: Dict[int, str] = {}
 
-    def start_method(self) -> str:
+    def start_method(self, case_isolation: str = "shared") -> str:
         """Multiprocessing start method for this scene.
 
-        Graph scenes must use ``fork``: TBE spawns its own compile subprocesses and under
-        ``forkserver`` they lose their parent ("main process disappeared"), which looked
-        like a hung compile.
+        Avoid forkserver for TBE compiles. Keep the established fork path for
+        shared graphs, but create a fresh interpreter for each isolated graph:
+        repeatedly forking rank groups can fail during device initialization.
         """
         override = os.environ.get("TTK_MC2_START_METHOD")
         if override:
             return override
-        return "fork" if "graph" in self.scene else "forkserver"
+        if "graph" in self.scene:
+            return "spawn" if case_isolation == "process" else "fork"
+        return "forkserver"
 
     # ── public ──
 
     def run(self, target: Callable[..., None], run: "SceneRun") -> Dict[int, str]:
         """Run ``target(rank, device_id, ...)`` in one process per rank.
 
-        Returns ``{rank: traceback}`` for ranks that raised.  An empty dict means every
+        Returns the first failed rank and its error details.  An empty dict means every
         rank finished without an exception (the verdict itself is in the result CSV).
         """
         import torch.multiprocessing as mp
 
-        mp.set_start_method(self.start_method(), force=True)
+        method = self.start_method(run.case_isolation)
+        mp.set_start_method(method, force=True)
         # The device scenes issue non-blocking collectives; the ranks then enter the next
         # collective milliseconds apart and the two HCCL sequences interleave into a
         # deadlock. Launch-blocking serialises them, which is what the reference relies on.
@@ -93,23 +93,18 @@ class RankRunner:
             # Read once by the device runtime at init, so it has to be set before the fork.
             os.environ.setdefault("ASCEND_PROCESS_LOG_PATH", os.path.join(os.getcwd(), "log"))
         shared_counters, lock = self._peer_counters(len(run.cases))
-        # A child cannot write into this process's memory, so failures travel through a queue.
-        queue = mp.Queue()
-        processes = []
-        for rank in range(self.world_size):
-            process = mp.Process(
-                target=self._run_rank,
-                args=(rank, target, run, shared_counters, lock, queue),
-                name=f"mc2-rank{rank}",
+        # torch watches worker sentinels and terminates peers on exceptions
+        # and abnormal exits, including ranks blocked inside a collective.
+        try:
+            mp.start_processes(
+                self._run_rank,
+                args=(target, run, shared_counters, lock),
+                nprocs=self.world_size,
+                start_method=method,
             )
-            process.start()
-            processes.append(process)
-        for process in processes:
-            process.join()
-        while not queue.empty():
-            rank, detail = queue.get()
-            self.errors[rank] = detail
-        return dict(self.errors)
+        except (mp.ProcessRaisedException, mp.ProcessExitedException) as exc:
+            return {exc.error_index: str(exc)}
+        return {}
 
     # ── internals ──
 
@@ -122,32 +117,22 @@ class RankRunner:
         counters = [mp.Value("i", 0) for _ in range(case_count)]
         return counters, mp.Lock()
 
-    def _run_rank(  # noqa: PLR0913
-        self, rank: int, target: Callable[..., None], run, shared_counters, lock, queue
-    ) -> None:
+    def _run_rank(self, rank: int, target: Callable[..., None], run, shared_counters, lock) -> None:
         device_id = self.device_ids[rank]
-        try:
-            import torch_npu
+        import torch_npu
 
-            torch_npu.npu.set_device(device_id)
-            logging.info("[mc2 rank=%d] bound to device %d", rank, device_id)
-            target(
-                rank=rank,
-                device_id=device_id,
-                case_ctx={
-                    "port": self.port,
-                    "run": run,
-                    "counters": shared_counters,
-                    "lock": lock,
-                },
-            )
-        except Exception:  # noqa: BLE001 - one rank failing must not hide the others
-            detail = traceback.format_exc()
-            logging.error("[mc2 rank=%d] failed:\n%s", rank, detail)
-            try:
-                queue.put((rank, detail))
-            except Exception:  # noqa: BLE001 - a dead queue must not mask the original error
-                logging.debug("[mc2 rank=%d] could not report failure to the parent", rank, exc_info=True)
+        torch_npu.npu.set_device(device_id)
+        logging.info("[mc2 rank=%d] bound to device %d", rank, device_id)
+        target(
+            rank=rank,
+            device_id=device_id,
+            case_ctx={
+                "port": self.port,
+                "run": run,
+                "counters": shared_counters,
+                "lock": lock,
+            },
+        )
 
 
 @dataclass(frozen=True)
@@ -165,6 +150,7 @@ class SceneRun:
     soc: str = "910B"
     recheck_num: int = 0
     recheck_base_seed: int = 1000
+    case_isolation: str = "shared"
 
 
 def run_by_scene(run: SceneRun) -> Dict[int, str]:
@@ -175,6 +161,15 @@ def run_by_scene(run: SceneRun) -> Dict[int, str]:
         raise NotImplementedError(
             f"scene {run.scene!r} is not implemented yet (P1 covers one_hccl_cpu, one_hccl_npu, one_hccl_graph)"
         )
+    if run.case_isolation == "process":
+        merged: Dict[int, str] = {}
+        for case in run.cases:
+            single = replace(run, cases=[case])
+            runner = RankRunner(run.device_ids, run.world_size, run.scene)
+            errors = runner.run(_run_rank_cases, single)
+            if errors:
+                merged.update(errors)
+        return merged
     runner = RankRunner(run.device_ids, run.world_size, run.scene)
     # A forkserver child is built by unpickling, so the entry point must be a module-level
     # function -- a closure over ``run`` cannot be serialised.
@@ -183,7 +178,7 @@ def run_by_scene(run: SceneRun) -> Dict[int, str]:
 
 def _run_rank_cases(*, rank: int, device_id: int, case_ctx: Dict[str, Any]) -> None:
     """Per-rank entry point: run every case of the scene, then sync with the peers."""
-    from .ops import RankSession, RunContext
+    from .ops import ComparisonFailed, RankSession, RunContext
 
     run: SceneRun = case_ctx["run"]
     ctx = RunContext(
@@ -202,29 +197,23 @@ def _run_rank_cases(*, rank: int, device_id: int, case_ctx: Dict[str, Any]) -> N
     # One communication domain per rank, reused by every case (a second
     # init_process_group in the same process raises).
     session = RankSession(rank, device_id, ctx)
-    for index, case in enumerate(run.cases):
-        try:
-            session.run(case)
-        except Exception:  # noqa: BLE001 - the reference records FAIL and moves on
-            logging.error(
-                "[mc2 rank=%d] case %s failed:\n%s",
-                rank,
-                case.get("case_name"),
-                traceback.format_exc(),
-            )
-            _record_fail(case, rank)
-        _wait_for_peers(index, shared_counters, lock, rank, run.world_size)
-    session.close()
-
-
-def _record_fail(case: Dict[str, Any], rank: int) -> None:
-    """Write a FAIL row so a crashed case is visible in the result CSV, as the reference does."""
-    op_name = case.get("op_name") or "unknown"
+    failures = []
     try:
-        with open(f"{op_name}_result.csv", "a", encoding="utf-8") as handle:
-            handle.write(f"{case.get('case_name')},{rank},FAIL, output\n")
-    except OSError:
-        logging.debug("[mc2 rank=%d] could not append the FAIL row", rank, exc_info=True)
+        for index, case in enumerate(run.cases):
+            try:
+                session.run(case)
+            except ComparisonFailed:
+                # The communication succeeded. Keep the rest of the batch and its verdicts.
+                failures.append(case.get("case_name"))
+            except Exception:
+                # A device error can leave peers in an incomplete collective.
+                _record_fail(case, rank)
+                raise
+            _wait_for_peers(index, shared_counters, lock, rank, run.world_size)
+    finally:
+        session.close()
+    if failures:
+        raise RuntimeError(f"rank {rank}: {len(failures)} case(s) failed: {failures[:10]}")
 
 
 def _record_fail(case: Dict[str, Any], rank: int) -> None:
@@ -252,4 +241,4 @@ def _wait_for_peers(index: int, shared_counters, lock, rank: int, world_size: in
             if shared_counters[index].value >= world_size:
                 return
         time.sleep(0.01)
-    logging.warning("[mc2 rank=%d] case %d: peers did not finish within %ds", rank, index, PEER_WAIT_TIMEOUT_S)
+    raise TimeoutError(f"rank {rank} case {index}: peers did not finish within {PEER_WAIT_TIMEOUT_S}s")

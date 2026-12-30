@@ -162,6 +162,14 @@ def _build_case(table, raw, row_line):
     case = {title: _resolve_builtin_cell(title, parse_cell(value)) for title, value in zip(titles, raw) if title}
     case["sheet_name"] = table.sheet
     case["row_line"] = row_line
+    # The CLI historically overrides world_size on legacy sheets. A row with
+    # an explicit execution scene instead describes a fixed rank topology.
+    if case.get("ttk_scene") and flags.get("world_size"):
+        expected = case.get("world_size")
+        if not expected or int(expected) != int(flags["world_size"]):
+            raise ValueError(
+                f"{case.get('case_name')} requires world_size={expected}, got --world-size {flags['world_size']}"
+            )
     # CLI-derived fields win over the table, as in the reference implementation.
     for field in _FLAG_FIELDS:
         if field in flags:

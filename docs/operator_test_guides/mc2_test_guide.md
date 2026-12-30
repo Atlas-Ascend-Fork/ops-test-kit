@@ -2,11 +2,11 @@
 
 ## 使用须知
 
-`ttk mc2` 测试通信计算融合（MC2）算子：从 xlsx 用例表读取用例，为每个 rank 起一个进程建通信域，跑融合算子并与参考结果比对。
+`ttk mc2` 测试通信计算融合（MC2）算子：从 CSV 或 XLSX 表读取用例，为每个 rank 起一个进程建通信域，跑融合算子并与参考结果比对。
 
 与其它通路的区别：
 
-- **用例表用 xlsx**，不用 CSV（列名见 [用例表字段](#三用例表字段)）
+- **用例表支持 CSV 和 XLSX**（列名见 [用例表字段](#三用例表字段)）
 - **一次测试涉及多个 rank**，需要多卡和通信域
 - **精度分两趟**：先跑 CPU 真值，再跑设备侧比对
 
@@ -48,18 +48,20 @@ for m in ['torch','torch_npu','en_dtypes','ml_dtypes','openpyxl','pandas','psuti
 
 算子类的实现位于算子仓（如 `ops-transformer`）：
 
-```
+```text
 ops-transformer/mc2/<算子>/tests/assets/impl/operators/<算子类>.py
 ```
 
-TTK 按以下顺序定位算子仓，命中即止：
+TTK 扫描各算子的 `tests/assets/impl/operators/*.py`，按用例表的 `op_name` 查找 `@class_registry` 注册的类。沿用现有场景接入新算子时，只需在算子仓提供适配器和用例，无需修改 TTK 的映射表。
 
-1. 环境变量 `TTK_MC2_OP_REPO`
-2. TTK 检出目录逐级向上的同级 `ops-transformer`
+- 各算子的模块文件名和注册名应分别保持唯一。以下划线开头或不符合 Python 标识符规则的模块名会被跳过。
+- 算子类可从 `mc2.<算子>.tests.assets.impl` 导入参考计算和输入生成函数。多算子共享的实现放在算子仓的 `mc2/common/tests/assets`。
+
+显式设置 `TTK_MC2_OP_REPO` 后，TTK 只加载指定目录。若该目录缺少 `mc2`，执行将报错。未指定时，TTK 从检出目录逐级向上查找同级的 `ops-transformer`。
 
 建议两个仓放在同一父目录，可省略环境变量：
 
-```
+```text
 ~/
 ├── ops-test-kit/
 └── ops-transformer/
@@ -87,7 +89,7 @@ python -m ttk mc2 -i <用例表> --sheet test --ti 0 \
 
 输出示例：
 
-```
+```text
 --ti       : [0]
 world_size : 2
 devices    : rank -> [0, 1]
@@ -99,13 +101,14 @@ cases      : 1
 
 ### 1. 两趟执行，顺序不可颠倒
 
-精度判据为三方比对：`融合算子输出(npu)` vs `HCCL 小算子级联(hccl)` vs `CPU 真值(cpu)`。
-其中 CPU 真值由第一趟产出并落盘，第二趟读回比对，因此：
+第一趟生成 CPU 参考数据，第二趟执行设备侧算子并比对。基础算子可对比融合算子输出、HCCL 小算子级联结果和 CPU 真值。具体判据由算子适配器实现。
+
+当前 rank 进程在进入场景前会绑定 NPU。即使第一趟只在 CPU 上计算，也要分配对应数量的设备。
 
 | 趟次 | scene | 作用 | 是否占卡 |
 |------|-------|------|---------|
-| 第一趟 | `one_hccl_cpu` | 用 CPU + gloo 算真值，落盘 `bin_path/` | 否 |
-| 第二趟 | `one_hccl_graph` | 跑图通路，读回真值做三方比对 | 是 |
+| 第一趟 | `one_hccl_cpu` | 用 CPU 和 Gloo 准备参考数据 | 是 |
+| 第二趟 | `one_hccl_graph` 或 `one_hccl_npu` | 执行图或单算子场景并比对 | 是 |
 
 > [!IMPORTANT]
 > 两趟之间**不能删除** `bin_path/`，否则第二趟因找不到真值而全部判 FAIL。
@@ -124,6 +127,8 @@ python -m ttk mc2 -i <用例表> --sheet test --ti 0-99 \
 ```
 
 走单算子模式（不入图）时，第二趟改用 `--scene one_hccl_npu`。
+
+默认使用 `shared`，每趟内的多行用例共用一组 rank 进程。若用例需要独立的通信窗口或图执行状态，两趟命令均加上 `--case-isolation process`。手工运行时按场景和隔离方式分组选行，同组两趟使用相同的 `--ti` 和 `--world-size`。
 
 ### 3. 选用例：`--ti`
 
@@ -178,13 +183,14 @@ for n, r in enumerate(rows[1:]):
 
 | 参数 | 说明 |
 |------|------|
-| `-i` / `--input` | 用例表路径，必填；用例表不入仓 |
+| `-i` / `--input` | 用例表路径，必填。基础表可保存在算子仓的 `tests/st/<arch>/` |
 | `--sheet` | 用例表的页名，可省略（缺省首个工作表；csv 无页名） |
 | `--ti` | 0-based 用例序号，必填 |
 | `--scene` | 场景名，见[场景说明](#四场景说明) |
 | `--world-size` | 通信域 rank 数，`one_hccl*` 场景必填 |
 | `--plat` / `--platform` | SoC 版本，与其它通路同一写法，如 `--plat=Ascend950PR_9589`；缺省由主机自动探测 |
 | `--devices` | 物理卡编号表达式 |
+| `--case-isolation` | 默认 `shared`，同批用例复用进程和通信域。`process` 为每条用例重建进程和通信域，适合窗口大小或通信资源不能复用的场景。图模式下隔离用例使用 `spawn`，共享批次沿用 `fork` |
 | `--ep` / `--tp` | EP / TP 域大小，双通信域用例使用 |
 | `--comm-mode` | 通信引擎选择：`ccu` / `ai_cpu` / `None`；不填则取用例表的 `comm_mode` 列 |
 | `--weight-same` | 置 1 时各 device 使用相同权重，allgather 用例额外校验 md5 |
@@ -199,12 +205,14 @@ for n, r in enumerate(rows[1:]):
 
 | 字段 | 是否必填 | 说明 |
 |------|---------|------|
-| `op_name` | **是** | 算子名，需与算子类名一致，如 `aclnnQuantAllReduce` |
+| `op_name` | **是** | 算子名，需与注册名一致，如 `aclnnQuantAllReduce` |
 | `case_name` | **是** | 用例名，用于结果标识与产物目录名 |
-| `input_tensor_shape` | **是** | 输入张量 shape 列表，如 `[[4096,1536],[1536,12288]]` |
-| `input_tensor_dtype` | **是** | 输入 dtype 列表，如 `['bf16','bf16']` |
-| `input_tensor_range` | **是** | 输入数值范围，如 `[(-5.0,5.0),(-3.0,3.0)]` |
-| `world_size` | **是** | 该用例的通信域 rank 数 |
+| `input_tensor_shape` | 由算子决定 | 输入张量 shape 列表，如 `[[4096,1536],[1536,12288]]` |
+| `input_tensor_dtype` | 由算子决定 | 输入 dtype 列表，如 `['bf16','bf16']` |
+| `input_tensor_range` | 由算子决定 | 输入数值范围，如 `[(-5.0,5.0),(-3.0,3.0)]` |
+| `world_size` | 由表格决定 | 含 `ttk_scene` 的用例必须填写，且与 `--world-size` 一致 |
+| `ttk_scene` | 否 | 算子仓 CI 按设备场景分组，手工执行时通过 `--scene` 选择相应场景 |
+| `case_isolation` | 否 | 算子仓 CI 按隔离方式分组，手工执行时通过 `--case-isolation` 选择 |
 | `graph_type` | 否 | `0` 不入图 / `1` 静态图 / `2` 动态图，缺省 `0` |
 | `seed` | 否 | 数据生成种子，缺省 `1` |
 | `output_dtype` | 否 | 输出 dtype |
@@ -226,7 +234,7 @@ for n, r in enumerate(rows[1:]):
 | `1` | `torchair.get_npu_backend()` + `torch.compile(dynamic=False)`，静态 shape |
 | `2` | `torchair.get_npu_backend()` + `torch.compile(dynamic=True)`，动态 shape |
 
-因此 `one_hccl_graph` 场景下，`graph_type=0` 的用例不会真正编译，这是参考实现的既有行为。
+以上规则适用于按 `graph_type` 分派的算子。使用独立图编译入口的算子以适配类的 `get_graph` 为准。
 
 ## 四、场景说明
 
@@ -234,9 +242,9 @@ for n, r in enumerate(rows[1:]):
 
 | scene | 用途 | 占卡 |
 |-------|------|------|
-| `one_hccl_cpu` | 生成 CPU 真值 | 否 |
-| `one_hccl_graph` | 图通路三方比对（精度测试用此场景） | 是 |
-| `one_hccl_npu` | 单算子通路三方比对 | 是 |
+| `one_hccl_cpu` | 生成 CPU 真值，rank 进程会绑定 NPU | 是 |
+| `one_hccl_graph` | 图通路精度比对 | 是 |
+| `one_hccl_npu` | 单算子通路精度比对 | 是 |
 | `one_hccl` | 性能采集 | 是 |
 | `one_hccl_dfx` | DFX 日志收集 | 是 |
 | `one_hccl_npu_baseline` / `one_hccl_graph_baseline` | 与已存基线比对 | 是 |
@@ -297,13 +305,13 @@ r.rtGetSocVersion(b, ctypes.c_uint32(256)); print(b.value.decode())
 
 每个算子一份 `<op_name>_result.csv`，位于当前工作目录：
 
-```
+```csv
 用例名,rank,判定
 redline_x2d_case_1,0,"('PASS', 100.0)"
 redline_x2d_case_1,1,"('PASS', 100.0)"
 ```
 
-格式为 `用例名, rank, 判定`。**以第三列为准判据，进程退出码 0 不代表精度通过。**
+格式为 `用例名, rank, 判定`。请核对本次调用的所有用例和各 rank 的第三列。进程异常、用例抛出异常或精度接口明确返回失败时，命令会返回非零退出码。部分适配类只写 CSV，退出码为零也需要检查结果是否完整。运行前应隔离结果目录，避免混入历史结果。
 
 汇总：
 
@@ -318,7 +326,7 @@ done
 
 均相对当前工作目录：
 
-```
+```text
 <工作目录>/
 ├── bin_path/<op_name>/<case_name>/
 │   ├── input/<rank>/            输入数据
@@ -444,7 +452,7 @@ python -m ttk mc2 -i <用例表> --sheet test --ti 0-9 \
 | `No module named 'ttk'` | 未设 `PYTHONPATH`，见[环境变量](#3-环境变量) |
 | `No module named 'torch_npu'` | Python 环境不对，确认已激活装有依赖的环境 |
 | `operator repo not found` | 未设 `TTK_MC2_OP_REPO`，且两仓不在同一父目录 |
-| `no operator class named 'xxx'` | `op_name` 拼写与算子类名不符，或算子仓缺少该算子目录 |
+| `no operator class named 'xxx'` | 核对 `op_name` 与注册名，并检查 `op_class.* unavailable` 日志中的缺失依赖 |
 | `case table not found` | `-i` 指定的路径错误 |
 | `Sheet 'xxx' not found in ...` | `--sheet` 页名错误，报错信息会列出可用页名 |
 

@@ -178,12 +178,20 @@ def _leg_cascade_graph(session, op, case):
     _sync()
 
 
+class ComparisonFailed(AssertionError):
+    """The adapter already wrote the failed verdict to its result CSV."""
+
+
 def _leg_compare(session, op, case):
     if op.check_baseline():
         logging.info("[mc2 rank=%d] baseline matches, skipping the compare", session.rank)
         op.record_result("PASS")
     else:
-        op.compare(check_md5=session.ctx.weight_same)
+        verdict = op.compare(check_md5=session.ctx.weight_same)
+        # Existing adapters can return (status, percentage) or report to CSV only.
+        status = verdict[0] if isinstance(verdict, tuple) and verdict else verdict
+        if status is False or (isinstance(status, str) and status.strip().upper() == "FAIL"):
+            raise ComparisonFailed(f"{case.get('case_name')} rank {session.rank}: compare failed")
 
 
 def _leg_save_cascade(session, op, case):
@@ -202,6 +210,9 @@ def _leg_save_cascade(session, op, case):
 
 
 def _leg_performance(session, op, case):
+    if callable(getattr(op, "run_performance", None)):
+        op.run_performance()
+        return
     op.get_performace("golden", session.ctx.soc)
     op.get_performace("npu", session.ctx.soc)
     op.compare(check_md5=session.ctx.weight_same)
