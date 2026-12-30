@@ -543,6 +543,70 @@ class TestNnFunctionalPyi:
         opt_params = _parse_pyi_param_str("input: Tensor, *, out: Tensor | None")
         assert opt_params[1].is_optional
 
+        # PEP 604 optional tensor must also be recognized as a tensor, not only optional
+        assert opt_params[1].is_tensor
+
+    @pytest.mark.parametrize(
+        ("ann", "expected"),
+        [
+            ("Tensor | None", "Tensor"),
+            ("None | Tensor", "Tensor"),
+            ("Optional[Tensor]", "Tensor"),
+            ("int | None", "int"),
+            ("float | None", "float"),
+            ("List[Tensor] | None", "tuple of Tensors"),
+            ("list[Tensor | None]", "tuple of Tensors"),
+        ],
+    )
+    def test_pep604_type_normalized(self, ann, expected):
+        from ttk.core_modules.framework_api.torch.extract_pyi import _normalize_pyi_type
+
+        assert _normalize_pyi_type(ann) == expected
+
+    def test_pep604_full_signature_tensor_count(self):
+        from ttk.core_modules.framework_api.torch.extract_pyi import _parse_pyi_param_str
+
+        params = _parse_pyi_param_str(
+            "grad_out: Tensor, input: Tensor, mean: Tensor, invstd: Tensor, "
+            "weight: Tensor | None, sum_dy: Tensor, sum_dy_xmu: Tensor, count: Tensor"
+        )
+        assert params is not None
+        weight = next(p for p in params if p.name == "weight")
+        assert weight.is_optional
+        assert weight.is_tensor
+        assert sum(1 for p in params if p.is_tensor) == 8
+
+    @pytest.mark.parametrize(
+        ("ann", "expected"),
+        [
+            ("Tensor | None", True),
+            ("None | Tensor", True),
+            ("Optional[Tensor]", True),
+            ("Union[Tensor, None]", True),
+            ("Union[None, Tensor]", True),
+            ("Callable[[int], None]", False),
+            ('Literal["None"]', False),
+            ("tuple[Tensor | None, ...]", False),
+        ],
+    )
+    def test_optional_marker_detects_none_union_member(self, ann, expected):
+        from ttk.core_modules.framework_api.torch.extract_pyi import _parse_pyi_param_str
+
+        params = _parse_pyi_param_str(f"x: {ann}")
+        assert params is not None
+        assert params[0].is_optional is expected
+
+    @pytest.mark.parametrize(
+        "inner",
+        ["dict[str, Tensor]", "tuple[int, int]", "Sequence[tuple[int, int]]", "Tensor", "int"],
+    )
+    def test_pep604_nested_comma_not_truncated(self, inner):
+        from ttk.core_modules.framework_api.torch.extract_pyi import _normalize_pyi_type
+
+        # Verify Optional/PEP 604 normalization matches bare member normalization
+        assert _normalize_pyi_type(f"{inner} | None") == _normalize_pyi_type(inner)
+        assert _normalize_pyi_type(f"None | {inner}") == _normalize_pyi_type(inner)
+
 
 # == var_positional 签名解析 ================================================
 

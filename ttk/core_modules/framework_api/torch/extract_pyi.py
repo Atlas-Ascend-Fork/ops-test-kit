@@ -24,12 +24,19 @@ from .type_inference import _coerce_default_value, _infer_type_from_name
 
 _PYI_CACHE = None
 
-_OPTIONAL_MARKER_RE = re.compile(r"Optional\[|\|\s*None\b")
-
 
 def _has_optional_marker(part: str) -> bool:
-    """Optional[...] / '| None' 类型标记视为可选（归一化剥壳前的原始串判定）。"""
-    return bool(_OPTIONAL_MARKER_RE.search(part))
+    """Optional[...] 或含 None 成员的联合（'Tensor | None'、'None | Tensor'、
+    'Union[Tensor, None]'）视为可选（归一化剥壳前的原始串判定）。
+    """
+    annotation = part.split("=", 1)[0].split(":", 1)[-1].strip()
+    if annotation.startswith("Optional["):
+        return True
+    if "|" in annotation and any(p.strip() == "None" for p in _split_top_level(annotation, "|")):
+        return True
+    if annotation.startswith("Union[") and annotation.endswith("]"):
+        return any(p.strip() == "None" for p in _split_top_level(annotation[len("Union[") : -1], ","))
+    return False
 
 
 def _generic_inner(t: str) -> str:
@@ -60,8 +67,30 @@ def _first_generic_element(t: str) -> str:
     return inner.strip()
 
 
+def _split_top_level(s: str, separator: str) -> List[str]:
+    """按 separator 切分，仅切分括号外的顶层分隔符。"""
+    parts = []
+    current = []
+    depth = 0
+    for char in s:
+        if char in "([{":
+            depth += 1
+            current.append(char)
+        elif char in ")]}":
+            depth -= 1
+            current.append(char)
+        elif char == separator and depth == 0:
+            parts.append("".join(current).strip())
+            current = []
+        else:
+            current.append(char)
+    if current:
+        parts.append("".join(current).strip())
+    return parts
+
+
 def _normalize_pyi_type(t: str) -> str:
-    """pyi 类型标注归一：Optional 剥壳、Union 取首个非 None、SymInt/_int→int、
+    """pyi 类型标注归一：Optional 剥壳、Union/| 取首个非 None、SymInt/_int→int、
     _dtype/_layout/_device 等 torch 专有名映射。
     """
     t = t.strip()
@@ -70,12 +99,22 @@ def _normalize_pyi_type(t: str) -> str:
         return _normalize_pyi_type(inner)
     if t.startswith("Union[") and t.endswith("]"):
         inner = t[len("Union[") : -1]
-        parts = [p.strip() for p in inner.split(",")]
+        parts = _split_top_level(inner, ",")
         for p in parts:
             if p == "None":
                 continue
             return _normalize_pyi_type(p)
         return "Tensor"
+    # PEP 604 联合（如 Tensor | None）：仅切分顶层 "|"，避免误切 list[Tensor | None]
+    # 内部的 "|"；_split_top_level 与 Union 分支共用同一套括号深度规则。
+    if "|" in t:
+        parts = _split_top_level(t, "|")
+        if len(parts) > 1:
+            for p in parts:
+                if p == "None":
+                    continue
+                return _normalize_pyi_type(p)
+            return "Tensor"
     if t == "Tensor":
         return "Tensor"
     if t in ("_int", "SymInt", "int"):
