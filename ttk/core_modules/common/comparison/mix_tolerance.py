@@ -22,6 +22,13 @@ import numpy as np
 from .registry import CHUNK_SIZE, FAIL_REASONS, ComparisonBase, EachCompareResult, _TopK, register_comparison
 
 
+def _narrow_for_inf(g_chunk, actual_dtype):
+    """complex golden 取模长后按被测 dtype 收窄。"""
+    if np.iscomplexobj(g_chunk):
+        g_chunk = np.abs(g_chunk)
+    return g_chunk.astype(actual_dtype)
+
+
 class _MixScan:
     """分块扫描累计量（compare_impl 判定输入）。"""
 
@@ -118,7 +125,11 @@ class MixToleranceComparison(ComparisonBase):
                 a = actual[s : s + CHUNK_SIZE].astype(T, copy=False)
                 g = golden[s : s + CHUNK_SIZE].astype(T, copy=False)
                 if np.isinf(a).any():
-                    g = np.where(np.isinf(a), golden[s : s + CHUNK_SIZE].astype(actual.dtype).astype(T), g)
+                    g = np.where(
+                        np.isinf(a),
+                        _narrow_for_inf(golden[s : s + CHUNK_SIZE], actual.dtype).astype(T),
+                        g,
+                    )
                 finite = np.isfinite(a) & np.isfinite(g)
                 if finite.any():
                     err = np.abs(a - g)
@@ -129,11 +140,14 @@ class MixToleranceComparison(ComparisonBase):
                         best_idx = s + i
         if best_idx < 0:
             return floor
-        g_low = np.asarray(golden).ravel()[best_idx].astype(actual.dtype)
+        g_low = _narrow_for_inf(np.asarray(golden).ravel()[best_idx], actual.dtype)
         ulp = np.spacing(np.abs(g_low))
         if np.isinf(ulp):
             ulp = np.spacing(np.nextafter(np.abs(g_low), g_low.dtype.type(0), dtype=g_low.dtype))
-        return max(floor, 32.0 * float(np.asarray(ulp).astype(T)))
+        limit_dtype = np.dtype(T)
+        if np.issubdtype(limit_dtype, np.complexfloating):
+            limit_dtype = np.empty(0, dtype=limit_dtype).real.dtype
+        return max(floor, 32.0 * float(np.asarray(ulp).astype(limit_dtype)))
 
     def _scan_chunks(self, actual, golden, T, rtol, atol, max_err_limit) -> _MixScan:
         """逐块扫描：matched 计数 + mismatch/finite 标记 + max_abs_error running max + top-K 候选。
@@ -150,7 +164,7 @@ class MixToleranceComparison(ComparisonBase):
                 if np.isinf(a).any():
                     g = np.where(
                         np.isinf(a),
-                        golden[s : s + CHUNK_SIZE].astype(actual.dtype).astype(T),
+                        _narrow_for_inf(golden[s : s + CHUNK_SIZE], actual.dtype).astype(T),
                         g,
                     )
                 err = np.abs(a - g)
