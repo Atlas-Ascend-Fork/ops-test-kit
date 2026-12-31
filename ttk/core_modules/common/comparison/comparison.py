@@ -218,7 +218,8 @@ def compare(
         total_pass.append(is_pass)
         total_log += log
         total_metrics[idx] = metrics
-        gc.collect()
+        # 每个输出仅回收年轻代，worker 在任务结束后统一进行全量回收。
+        gc.collect(0)
 
     # 原位拼回：占位路透传 (precision, pass)，VALID 路取子比对真实结果
     precisions, passes, sub_idx = [], [], 0

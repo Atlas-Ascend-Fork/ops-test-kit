@@ -22,6 +22,7 @@ __all__ = ["run"]
 import gc
 import logging
 import os
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 from ttk.core_modules.kernel.golden import gen_output
@@ -105,13 +106,16 @@ def run(
     gate_host_memory(switches.no_memory_check, process_ctx)
 
     try:
-        with DeviceLock(
+        device_lock = DeviceLock(
             process_ctx,
             dev_id,
             use_device=True,
             grant_event=device_grant_events.get(dev_id),
             granted_idx=device_granted_indices.get(dev_id),
-        ):
+        )
+        # 常规 CPU golden 路径只在图编译及执行期间持锁。其他模式保留整例锁。
+        narrow = switches.golden_mode == "Enable" and not switches.no_prof
+        with nullcontext() if narrow else device_lock:
             manual_case, stored_goldens, dump_case, early = _resolve_manual_stores(testcase, switches, process_ctx)
             if early is not None:
                 result = early
@@ -121,7 +125,15 @@ def run(
                 result = None
                 for mode in _expand_modes(switches):
                     mode_result = _run_profile(
-                        testcase, dev_id, switches, process_ctx, mode, manual_case, stored_goldens, dump_case
+                        testcase,
+                        dev_id,
+                        switches,
+                        process_ctx,
+                        mode,
+                        manual_case,
+                        stored_goldens,
+                        dump_case,
+                        device_lock=device_lock if narrow else None,
                     )
                     result = _merge_mode_result(result, mode_result, mode)
                     dump_case = None  # 首跑数据集由首个模式写一次，后续模式不再落
@@ -396,7 +408,16 @@ def _write_first_run_dump(testcase, switches, process_ctx, dump_case, input_snap
 
 
 def _run_profile(
-    testcase, dev_id, switches, process_ctx, mode="const", manual_case=None, stored_goldens=None, dump_case=None
+    testcase,
+    dev_id,
+    switches,
+    process_ctx,
+    mode="const",
+    manual_case=None,
+    stored_goldens=None,
+    dump_case=None,
+    *,
+    device_lock=None,
 ):
     """单模式编排（输入/golden/判据/三方/图编译/图执行/比对/打包，图编译嵌在图执行前）。
 
@@ -429,21 +450,22 @@ def _run_profile(
             xpu.discard()
             return early
 
-    process_ctx.notify_status("OnGeirCompile")
-    compiler, binary, config_path = _compile_stage(testcase, switches, mode)  # 图编译
+    with device_lock if device_lock is not None else nullcontext():
+        process_ctx.notify_status("OnGeirCompile")
+        compiler, binary, config_path = _compile_stage(testcase, switches, mode)  # 图编译
 
-    process_ctx.notify_status("OnGeirExecute")
-    input_prefix = os.path.join(compiler.build_dir, f"{testcase.testcase_name}_input")
-    case_log_dir = build_single_log_dir(switches.test_mode, testcase.testcase_name, switches.root_path)
-    plan = GraphExecPlan(
-        binary=binary,
-        config_path=config_path,
-        build_dir=compiler.build_dir,
-        prof_path=_prof_path(switches, testcase, mode),
-        input_prefix=input_prefix,
-        log_path=os.path.join(case_log_dir, LOG_FILE_NAME) if switches.logging_to_file else "",
-    )
-    exec_result = execute_graph(testcase, dev_id, switches, plan, tol_state.pre_compare)  # 图执行（XPU 并行中）
+        process_ctx.notify_status("OnGeirExecute")
+        input_prefix = os.path.join(compiler.build_dir, f"{testcase.testcase_name}_input")
+        case_log_dir = build_single_log_dir(switches.test_mode, testcase.testcase_name, switches.root_path)
+        plan = GraphExecPlan(
+            binary=binary,
+            config_path=config_path,
+            build_dir=compiler.build_dir,
+            prof_path=_prof_path(switches, testcase, mode),
+            input_prefix=input_prefix,
+            log_path=os.path.join(case_log_dir, LOG_FILE_NAME) if switches.logging_to_file else "",
+        )
+        exec_result = execute_graph(testcase, dev_id, switches, plan, tol_state.pre_compare)  # 图执行（XPU 并行中）
 
     third_parties, xpu_results = _collect_xpu(testcase, switches, xpu, dump_case)
     if tol_state.golden_is_xpu:
@@ -612,7 +634,7 @@ def _prepare_golden(testcase, golden_is_xpu, stored_goldens=None, golden_is_npu=
     的 shape 重算追加：首模式（flat 未扩展）与后续模式（flat 已扩展）切齐后
     两侧槽数一致，不因逐模式重入而重复追加。
 
-    golden_is_npu：GEIR 的 DeviceLock 包裹全程（含本阶段），golden 在锁内
+    golden_is_npu：NPU 模式下 DeviceLock 包裹全程（含本阶段），golden 在锁内
     直接生成，gen_output 传 dev_id 内联生成（与 kernel 同款单步编排）。"""
     if golden_is_xpu:
         # golden 由三方采集产出（本侧参照不生成）；回填在 collect 之后

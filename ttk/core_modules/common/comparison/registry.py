@@ -12,7 +12,6 @@ comparison method register
 """
 
 # Standard Packages
-import gc
 import logging
 from abc import ABCMeta, abstractmethod
 from dataclasses import dataclass, field
@@ -272,7 +271,6 @@ class ComparisonBase(metaclass=ABCMeta):
             precision = f"{compare_result.precision * 100}%"
         compare_result.log += f"Output {self.output_idx} Precision is {precision}\n"
         compare_result.log += self._log_diff_output(compare_result.diff_index, compare_result.diff_order)
-        gc.collect()
         return precision, compare_result.log, compare_result.is_pass, compare_result.metrics
 
     def _pad_int4_if_need(self):
